@@ -1,0 +1,177 @@
+name: release
+
+# Push a tag like v0.7.0 to build static binaries for every platform (orb +
+# orb-server + the web admin UI), publish a GitHub release with SHA256SUMS and
+# a container image on GHCR, then smoke-test the one-line installers against
+# that release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm ci --no-audit --no-fund && npm run check && npm run build
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        with: { name: web, path: web/build }
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: web
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl,  os: ubuntu-latest,  cross: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest,  cross: true }
+          - { target: x86_64-apple-darwin,        os: macos-13 }
+          - { target: aarch64-apple-darwin,       os: macos-latest }
+          - { target: x86_64-pc-windows-msvc,     os: windows-latest }
+          - { target: aarch64-pc-windows-msvc,    os: windows-latest }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install cross
+        if: matrix.cross
+        run: cargo install cross --locked --version 0.2.5
+      - name: Build
+        shell: bash
+        run: |
+          tool=cargo; [ "${{ matrix.cross }}" = "true" ] && tool=cross
+          $tool build --release --locked --target ${{ matrix.target }} -p orbit -p orb-server
+      - uses: actions/download-artifact@v4
+        with: { name: web, path: web-build }
+      - name: Package
+        shell: bash
+        run: |
+          t=${{ matrix.target }}; out=target/$t/release; mkdir -p dist stage
+          cp -R web-build stage/web
+          if [[ $t == *windows* ]]; then
+            cp "$out/orb.exe" "$out/orb-server.exe" stage/
+            # Flat archive so install.ps1 finds the binaries at the root.
+            (cd stage && 7z a "$GITHUB_WORKSPACE/dist/orbit-$t.zip" orb.exe orb-server.exe web >/dev/null)
+          else
+            cp "$out/orb" "$out/orb-server" stage/
+            tar -C stage -czf "dist/orbit-$t.tar.gz" orb orb-server web
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbit-${{ matrix.target }}
+          path: dist/*
+
+  image:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ github.token }}' }
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/orbit-server
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+      - uses: actions/attest-build-provenance@v1
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/orbit-server
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the release
+      id-token: write      # build provenance
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dist, pattern: 'orbit-*', merge-multiple: true }
+      - name: Checksums
+        run: cd dist && sha256sum orbit-* > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@v1
+        with: { subject-path: 'dist/orbit-*' }
+      - name: Create release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          cp install.sh install.ps1 dist/
+          pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac   # v0.7.0-rc.1 is not "latest"
+          gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag $pre
+
+  smoke:
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      ORBIT_VERSION: ${{ github.ref_name }}
+      ORBIT_REPO: ${{ github.repository }}
+      ORBIT_NO_PROMPT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install (sh)
+        if: runner.os != 'Windows'
+        run: sh install.sh && echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install (PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./install.ps1
+          "$env:LOCALAPPDATA\Programs\orbit" | Out-File -Append $env:GITHUB_PATH
+      - name: End-to-end
+        shell: bash
+        env:
+          ORBIT_SERVER_HOME: '${{ runner.temp }}/orbit-server'
+          ORBIT_CONFIG_DIR: '${{ runner.temp }}/orbit-config'
+        run: |
+          set -eux
+          orb --version
+          # First start: arms a one-time invite, pins the certificate, enrolls this device as admin.
+          orb server start --port 18443 --admin ci@example.com
+          orb whoami https://localhost:18443 | grep ci@example.com
+          curl -sk https://localhost:18443/login | grep -q '<script'     # web UI shipped
+          mkdir -p "$RUNNER_TEMP/w" && cd "$RUNNER_TEMP/w"
+          orb init && echo hello > a.txt && orb save -m first
+          orb sync https://localhost:18443/ci/demo
+          mkdir -p "$RUNNER_TEMP/c" && cd "$RUNNER_TEMP/c"
+          orb clone https://localhost:18443/ci/demo
+          test "$(cat demo/a.txt)" = hello
+          # No credential works without a device key.
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:18443/v1/me)" = 401
+          orb server stop

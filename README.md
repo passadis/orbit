@@ -1,5 +1,5 @@
 <div align="center">
- <h2>🚀 Orbit v0.5.0 - Next Gen Distributed VCS with Email-Based Namespaces</h2>
+ <h2>🚀 Orbit v0.7: content-addressed version control with token-free sync, a one-command server, and AI built in</h2>
 </div>
 <div align="center">
   <img width="420" height="367" alt="orbitvcs00" src="https://github.com/user-attachments/assets/72f10322-3a33-4dd4-a9c2-0f8250d3c361" />
@@ -7,220 +7,213 @@
 
 ---
 
-**Orbit** is a production-ready distributed version control system built on the revolutionary **Virtual Object Store (VOS)** architecture with **VNP (VOS Network Protocol)** for lightning-fast, SHA3-secured transactions. Features **AI-powered natural language queries**, **email-based namespace security**, **admin-provisioned subscribers via an HTTPS management plane**, and **GitHub-compatible clone workflows** with seamless distributed development and auto-repository creation.
+**Orbit** is a version control system written in Rust. Snapshots form a
+content-addressed object graph (commits → trees → files → chunks, Keccak-256
+ids). They sync over HTTPS to an Orbit server that you can start on your laptop
+with one command or deploy to Azure Container Apps with `azd up`.
 
-## ✨ What's new in v0.5.0
+There are no tokens or passwords. Each device (laptop, browser, CI job) holds its
+own Ed25519 key and signs every request. The server stores only public keys.
 
-- **🔒 HTTPS-only management plane** — the Admin API now runs over TLS on its own port (default **`8444`**, configurable). Plain HTTP on `8081` is gone.
-- **🛡️ Hardened admin endpoints** — explicit CORS allow-list, HSTS / `X-Frame-Options` / CSP on every response, 1 MB body size limit, and rate-limiting on bootstrap + user creation.
-- **🔑 Stable admin token across restarts** — set `ORB_ADMIN_TOKEN` and the `admin` user is reconciled to that token on every boot. No more "fish the new token out of the logs after every redeploy."
-- **💾 Persistent user store** — point `ORB_TOKENS_FILE` at your File Share mount and subscribers created via the web admin survive container restarts.
-- **🪪 Token shown once, with a paste-ready CLI snippet** — the web admin now displays each new user's API token + a ready-to-use `export ORBIT_TOKEN=… && orb sync …` block. No more digging through `tokens.json` (which only stores hashes anyway).
-- **🚦 Real `/health` and `/ready` endpoints** for orchestrators.
-
-## 🎯 Key Features (v0.5.0)
-
-- **🤖 AI-Powered Queries** - Ask questions about your repository in natural language using Azure OpenAI
-- **⚡ Revolutionary VOS Architecture** - Virtual Object Store with 40% faster operations than Git
-- **🌐 VNP Protocol** - Custom VOS Network Protocol with SHA3-256 secured transactions
-- **📧 Email-Based Namespaces** - alice@company.com gets alice/* access (collision-proof)
-- **🔐 Admin-provisioned subscribers** - Web admin issues users + tokens in one click; tokens displayed once at creation
-- **🏗️ Auto-Repository Creation** - Repositories created automatically when accessed
-- **📥 GitHub-Like Clone Workflow** - `orb clone` → `orb checkout` → actual files
-- **🔄 Complete Object Graph Sync** - Full commits, trees, files, and chunks synchronization
-- **☁️ Azure Production Deployment** - Container Apps with persistent namespace storage
-
-## You want to test it end to end ? Contact me via passadis.github.io to discuss your use case and help you set up the Server!
-
-## 🚀 Quick Start
+## Install
 
 ```bash
-# 1. Ask your Orbit administrator to provision an account for you.
-#    They'll create alice@company.com in the web admin and send you a
-#    paste-ready snippet that looks exactly like this:
+# macOS / Linux: static binaries, SHA-256 verified, installs to ~/.local/bin
+curl -fsSL https://orbit.sh | sh
+# (or: curl -fsSL https://raw.githubusercontent.com/passadis/orbit/main/install.sh | sh)
 
-export ORBIT_TOKEN="your-token-here"
-orb sync orbits://your-server.com:8082/alice/my-first-repo
-
-# 2. Clone any repository in your namespace (auto-created on first push)
-orb clone orbits://your-server.com:8082/alice/my-project my-project
-cd my-project
-orb checkout
-
-# 3. Ask AI about your repository 🤖
-orb ai "What files are tracked in this repository?"
-orb ai "What is the current branch and latest commit?"
+# Windows (PowerShell)
+irm https://orbit.sh/install.ps1 | iex
 ```
 
-### Where does the token live?
+The installer ships `orb` (CLI), `orb-server`, and the web admin UI. At the end
+it offers to connect an AI model (you can also run `orb ai setup` later).
+Options: `--version vX.Y.Z`, `--dir <path>`, `--no-ai`. Environment variables:
+`ORBIT_VERSION`, `ORBIT_INSTALL_DIR`, `ORBIT_NO_PROMPT=1`. To build from source:
+`cargo install --path .` (and `--path server`).
 
-`orb` looks for your authentication token in this order:
-
-1. **`--token` / `-t` flag** on the command — wins everything. Useful in CI.
-   ```bash
-   orb sync orbits://your-server.com:8082/alice/my-repo --token "$(pass orbit/me)"
-   ```
-   ⚠️ The flag value ends up in shell history and is visible to other users in
-   `ps`. Prefer the env var for interactive use.
-2. **`ORBIT_TOKEN` env var** — best for personal shells.
-   ```bash
-   export ORBIT_TOKEN="your-token-here"
-   ```
-3. **`~/.orb_token` file** (`%USERPROFILE%\.orb_token` on Windows) — survives
-   shell restarts.
-   ```bash
-   printf '%s' "your-token-here" > ~/.orb_token && chmod 600 ~/.orb_token
-   ```
-
-Tokens are issued by an Orbit administrator through the web UI and shown
-**exactly once** at creation; only their SHA3-256 hash is kept server-side, so
-lost tokens are unrecoverable — ask your admin to issue a new account.
-
-## 🤖 AI-Powered Queries (NEW!)
-
-**Orbit now features built-in AI assistance powered by Azure OpenAI!**
-
-Ask questions about your repository in natural language:
+## Quick start
 
 ```bash
-# Query repository state
-orb ai "What is the current branch?"
-orb ai "How many files are tracked?"
-orb ai "What's the latest commit message?"
+orb init
+orb save -m "first snapshot"
 
-# Analyze changes
-orb ai "What files were modified recently?"
-orb ai "Tell me about recent commits"
-orb ai "Is the repository clean?"
+# A private server on this machine. The first start makes you its admin:
+# it pins the server's certificate and enrolls this device. Nothing to copy.
+orb server start --admin you@example.com
+orb sync https://localhost:8443/you/my-project
+
+# Invite a teammate (prints a one-time code, valid 72 h)
+orb admin create teammate@example.com
+
+# ...they run, on their machine:
+orb login https://your-server --invite XXXXX-XXXXX-XXXXX-XXXXX
+orb clone https://your-server/you/my-project      # after: orb admin grant teammate@example.com you/my-project
+
+# AI
+orb ai setup && orb ai "what changed in the last three commits?"
+claude mcp add orbit -- orb mcp                    # repository tools for any MCP client
 ```
 
-**Setup**: Create `.orbit-ai-config.json` or use environment variables:
-- `AZURE_OPENAI_ENDPOINT` - Your Azure OpenAI endpoint
-- `AZURE_OPENAI_API_KEY` - Your API key
-- `AZURE_OPENAI_DEPLOYMENT` - Model deployment name
-- `AZURE_OPENAI_API_VERSION` - API version
+## Commands
 
-The AI has full context of your repository including current branch, tracked files, commit history, and working directory status!
+| Command | What it does |
+|---|---|
+| `orb init` | Create `.orb/` in the current directory |
+| `orb save -m "msg"` | Snapshot the working tree (respects `.orbignore`); finishes a merge |
+| `orb check` (`status`) | Modified / new / deleted files (hashes only files whose size or mtime changed) |
+| `orb history` (`log`) | Commit history, newest first |
+| `orb checkout [commit]` | Write a commit's files into the working tree |
+| `orb revert [files]` | Restore files to the last snapshot |
+| `orb fetch <git-url>` | Import a Git repository with its full history |
+| `orb sync [url] [--force]` | Fetch, then fast-forward, merge (three-way), or push. Remembers the URL |
+| `orb clone <url> [dir]` | Clone and check out |
+| `orb list-repos [server]` | Repositories you can read |
+| `orb login <server> --invite CODE` | Enroll this device (also `--github-actions`, or SSO via the device-code flow) |
+| `orb logout <server>` / `orb whoami` | Revoke this device's key / show your identities |
+| `orb trust <url> [--fingerprint F]` | Pin a self-signed server certificate |
+| `orb admin users\|create\|invite\|revoke\|delete\|grant\|permissions\|repos` | Manage users and device keys |
+| `orb admin trust add\|list\|rm` | Allow CI identities (GitHub Actions, Azure, …) to enroll short-lived keys |
+| `orb mcp` | Model Context Protocol server on stdio: status, log, show, diff, read_file, search |
+| `orb ai "question"` / `setup` / `status` | Ask a model about the repository / connect one / test it |
+| `orb server start\|stop\|status\|logs` | Run `orb-server` locally in the background |
+| `orb server deploy azure` | `azd up` with this repository's template |
 
-## 📧 Email-Based Security
+Every command exits non-zero on failure, so scripts and CI can rely on it.
 
-Access repositories based on your email namespace:
-- `alice@company.com` → can access `alice/*` repositories
-- `bob@startup.io` → can access `bob/*` repositories  
-- Automatic collision prevention and namespace isolation
+## Authentication: device keys, no tokens
 
-## 🏗️ Repository Management
+| | How |
+|---|---|
+| Credential | An Ed25519 key per device. The private key never leaves the device (config dir, mode 0600; non-extractable WebCrypto key in browsers) |
+| Every request | Signed per [RFC 9421](https://www.rfc-editor.org/rfc/rfc9421) over method, path, query, and body digest ([RFC 9530](https://www.rfc-editor.org/rfc/rfc9530)), with a timestamp and nonce. A captured request can't be replayed or altered |
+| Server stores | Public keys, plus SHA-256 hashes of pending invites. A stolen `users.json` grants nothing |
+| Enrollment | A one-time invite (100-bit, 72 h), **or** SSO: OIDC device-code flow with Entra ID, Google, Okta, … (`ORB_OIDC_ISSUER`, `ORB_OIDC_CLIENT_ID`) |
+| New device | `orb admin invite you@example.com` from a device you already enrolled, so no admin is needed |
+| CI | Workload identity federation: `orb admin trust add --subject 'repo:acme/app:ref:refs/heads/main' --email ci@example.com`, then in the workflow (`permissions: id-token: write`) `orb login https://server --github-actions`. The key lives for one hour, and no secret is stored in CI |
+| Revocation | `orb admin revoke <email> <key-id>` (or `orb logout`). It takes effect on the next request |
 
-Repositories are created automatically the first time you push to them:
+A user `alice@company.com` owns the `alice/*` namespace. Extra repositories are
+granted per user (`orb admin grant`). The server answers 404 for repositories
+you can't read, so their existence isn't confirmed.
+
+## Servers
+
+### On your machine
+`orb server start` runs `orb-server` on `https://localhost:8443` with a
+self-signed certificate (pinned for you automatically), the web admin UI, and
+all state in one directory (`orb server status` shows it; override with
+`ORBIT_SERVER_HOME`). It listens on localhost only unless you pass `--public`.
+
+### On Azure (`azd`)
 
 ```bash
-# List your namespace repositories
-orb list-repos "orbits://your-server.com:8082"
-
-# Clone an existing repository (or create it on first push)
-orb clone "orbits://your-server.com:8082/alice/new-idea" new-idea
-
-# Your email determines namespace access:
-# alice@company.com → alice/project1, alice/project2, etc.
+azd init -t passadis/orbit     # or: git clone https://github.com/passadis/orbit && cd orbit
+azd auth login
+azd up
 ```
 
-## ☁️ Azure Production Ready
+This provisions:
+- **Azure Container Apps** with HTTPS ingress on a managed certificate
+  (Consumption plan, no VNet needed).
+- An **Azure Files** share mounted at `/data`, holding repositories and the
+  user store.
+- **Key Vault** with the one-time bootstrap invite, read through a managed
+  identity.
+- **ACR**, which builds the image, so you don't need Docker locally.
+- **Log Analytics** for logs.
 
-Deploy with complete namespace isolation and persistent storage:
+The admin defaults to your Azure sign-in (`azd env set ORBIT_ADMIN_EMAIL` to
+change it). After deploy, the hook enrolls this machine as admin and prints the
+next steps. `azd down --purge` removes everything. Optional parameters:
+`ORBIT_OIDC_ISSUER` / `ORBIT_OIDC_CLIENT_ID` for SSO, and `allowedCidrs` to
+restrict who can connect.
+
+### With Docker anywhere
 
 ```bash
-# VNP protocol (public, TCP):  port 8082
-# Admin API (HTTPS, internal): port 8444 — fronted by orbit-web's nginx
-# Each namespace gets an isolated directory under /mnt/repos: /alice/, /bob/, ...
+docker run -d -p 8443:8080 -v orbit-data:/data \
+  -e ORB_BOOTSTRAP_ADMIN=you@example.com -e ORB_BOOTSTRAP_INVITE=ABCDE-FGHJK-LMNPQ-RSTUV \
+  ghcr.io/passadis/orbit-server:0.7
+orb trust https://localhost:8443 && orb login https://localhost:8443 --invite ABCDE-FGHJK-LMNPQ-RSTUV
 ```
 
-See **[orb-server/README.md](../orb-server/README.md)** for the full env-var
-reference and the recommended Container Apps bootstrap recipe (`ORB_ADMIN_TOKEN`
-+ `ORB_TOKENS_FILE` on a persistent File Share).
+The image is distroless (no shell) and runs as uid 65532. All state lives in
+`/data`. Behind a TLS-terminating proxy, set `ORB_TLS=off` and
+`ORB_TRUST_PROXY=true`. Requests stay signed end to end, so the proxy can't
+forge or replay them.
 
-## 🔧 Command Reference
+| Server setting | Default |
+|---|---|
+| `ORB_LISTEN` | `127.0.0.1:8443` |
+| `ORB_DATA_DIR` | `orbit-data` |
+| `ORB_TLS` | `self-signed` (`files` with `ORB_TLS_CERT`/`ORB_TLS_KEY`, or `off`) |
+| `ORB_BOOTSTRAP_ADMIN` / `ORB_BOOTSTRAP_INVITE` | first admin and their one-time code (ignored once used) |
+| `ORB_OIDC_ISSUER` / `ORB_OIDC_CLIENT_ID` / `ORB_OIDC_ADMINS` / `ORB_OIDC_AUTO_PROVISION` | SSO |
+| `ORB_MAX_REQUEST_BYTES` | 64 MiB |
+| `ORB_WEB_ROOT` | web admin UI directory (set in the image) |
 
-### Core Commands
-```bash
-orb init                           # Initialize new repository
-orb save -m "message"              # Create commit with complete object graph
-orb check                          # Check working directory status
-orb history                        # Show commit history (DAG)
-orb revert                         # Revert files to their last committed state
-orb fetch                          # Fetch and convert a Git repository to Orbit format
-orb checkout                       # Checkout files from commits
-```
+## AI
 
-### AI Commands 🤖
-```bash
-orb ai "your question"             # Ask AI about your repository using natural language
-                                   # Examples: "What's the current branch?"
-                                   #          "How many files are tracked?"
-                                   #          "What's the latest commit?"
-```
+- **`orb mcp`**: a read-only [MCP](https://modelcontextprotocol.io) server, so
+  Claude Code, Claude Desktop, VS Code, Cursor, and other MCP clients can browse
+  history, diffs, and files. Example: `claude mcp add orbit -- orb mcp`.
+- **`orb ai`**: one-shot questions. `orb ai setup` detects a local Ollama and
+  stores its settings in your user config directory, never in the repository.
+  Supported providers:
+  - **anthropic**: Claude (default model `claude-opus-5-5`)
+  - **openai**: OpenAI and compatible endpoints (Ollama, LM Studio, vLLM,
+    OpenRouter, Azure OpenAI v1)
+  - **azure**: legacy Azure OpenAI deployments
 
-### Distributed Commands
+  The model receives the branch name, up to 300 tracked paths, and the last 10
+  commit messages, but never file contents.
 
-All network commands accept `--token <value>` / `-t <value>` (also reads `$ORBIT_TOKEN`).
+## How it works
 
-```bash
-orb list-repos <url> [--token T]                # List repositories in your namespace
-orb clone <url/namespace/repo> [name] [-t T]    # Clone — auto-materializes files at HEAD
-                                                # Pass --no-checkout to populate the object
-                                                # store only (e.g. CI, low-disk scenarios)
-orb sync <url> [-t T]                           # Push/pull objects + update HEAD to the
-                                                # server's authoritative branch tip.
-                                                # Does NOT touch your working tree — run
-                                                # `orb checkout` after if you want files
-                                                # updated.
-orb register                                    # ⚠️ Deprecated in v0.5.0 — prints a
-                                                # message pointing at admin-provisioning
-                                                # and exits 2.
-```
+- **Objects** are commits, trees, files, and chunks, keyed by the Keccak-256 of
+  their content and stored zstd-compressed. Files over 8 MiB are split with
+  content-defined chunking (FastCDC, about 2 MiB on average), so editing part of
+  a large file stores and transfers only the chunks around the edit.
+- **Status**: `.orb/index` caches size and mtime per path, so a clean
+  `orb check` hashes nothing.
+- **Sync**: one HTTPS API on one port (HTTP/2).
+  - The client sends the commits it has and receives the missing commit ids.
+  - Fetch walks commits, then trees, then files and chunks, asking only for ids
+    it lacks.
+  - Push asks which objects the server lacks and uploads them as zstd packs,
+    children first. The server stores an object only once everything it
+    references is present, so an interrupted transfer never leaves a broken
+    repository.
+  - The branch moves by compare-and-swap, fast-forward only unless `--force`.
+- **Merge**: diverged histories are merged three-way per file. Conflicts get
+  `<<<<<<<` markers; resolve them, `orb save`, then `orb sync`.
+- **API**: `/v1/info`, `/v1/enroll`, `/v1/me`, `/v1/repos/...`
+  (`refs`, `commits`, `objects`, `objects/get`, `objects/missing`), and
+  `/v1/admin/...`.
 
-## 🏗️ Architecture
+## Version history
 
-### Revolutionary VOS + VNP Architecture
-- **Virtual Object Store (VOS)** - 40% faster than Git with content-addressed storage
-- **VNP Protocol** - Custom VOS Network Protocol with SHA3-256 secured transactions
-- **Post-Quantum Security** - SHA3-256 hashing for future-proof cryptographic security
-- **Email-Based Namespaces** - alice@company.com → alice/* access with collision prevention
-- **Auto-Repository Creation** - Repositories created on first access with namespace isolation
-- **AI Integration** - Azure OpenAI GPT-4o for natural language repository queries
+### v0.7.0: Device keys, HTTPS sync, merge, chunking, MCP
+- **Auth**: bearer tokens and the admin token are gone. Authentication now uses
+  per-device Ed25519 keys and RFC 9421 signed requests. Enrollment is by
+  one-time invite, OIDC SSO, or CI workload identity federation. The web UI
+  signs with a non-extractable WebCrypto key.
+- **Transport**: the custom TCP protocol (VNP) and the separate admin port are
+  replaced by one HTTPS API with HTTP/2. On Azure this means a managed
+  certificate, no VNet, and no certificate pinning.
+- **Storage**: zstd objects and packs, content-defined chunking for large files,
+  and a server-side completeness invariant.
+- **Sync**: three-way merge with conflict markers; `orb sync` remembers its
+  remote; fast-forward updates the working tree.
+- **AI**: `orb mcp`.
+- **Migration**: v0.6 repositories are read as-is. Users from a v0.6 server are
+  imported. Each user then enrolls a device with `orb admin invite`.
 
-### Production Deployment
-- **Azure Container Apps** - Dual-port deployment (8082 VNP TCP public + 8444 HTTPS admin, kept internal in production)
-- **Namespace Isolation** - Each user gets isolated directory under `/mnt/repos`
-- **Hardened HTTPS Admin API** - Allow-listed CORS, security headers, rate-limiting, body-size caps
-- **TLS End-to-End** - VNP and admin both rustls-based; certificates reusable across both listeners
-- **AI-Powered CLI** - Built-in intelligent assistant for repository operations
+### v0.6.0: Security hardening, one-line install, on-demand server
+### v0.5.0: HTTPS management plane
+### v0.4.5: Email-based namespaces and AI queries
 
 ---
 
-## 📋 Version History
-
-### 🚀 v0.5.0 - HTTPS Management Plane & Admin UX *(Current)*
-- **🔒 HTTPS-only Admin API** on port **8444** (was plain HTTP on 8081)
-- **🛡️ Hardened admin endpoints** — explicit-origin CORS, security headers (HSTS / CSP / XFO / nosniff), 1 MB body cap, rate-limit on bootstrap + user-creation
-- **🔑 Stable admin token** via `ORB_ADMIN_TOKEN` — survives container restarts
-- **💾 Persistent user store** via `ORB_TOKENS_FILE` (point at the File Share mount)
-- **🪪 Web admin shows new-user token once** with paste-ready `export ORBIT_TOKEN=…` snippet — no more digging through logs or token files
-- **🎫 CLI `--token` / `-t` flag** — all network commands (`sync`, `clone`, `list-repos`) now accept the token inline, with proper precedence: flag → `$ORBIT_TOKEN` → `~/.orb_token`. Useful for CI.
-- **📥 `orb clone` now materializes files** — the working tree is populated at HEAD automatically, like `git clone`. Pass `--no-checkout` to opt out (object store only).
-- **🌿 Branch-tip tracking** — new VNP commands `GetBranchTip` / `UpdateBranchTip` persist `refs/heads/<branch>` per repository on the server. Replaces the v0.4.x heuristic of "pick the last commit in an unordered set", which left HEAD pointing at random commits after clone.
-- **🚦 Real `/health` and `/ready`** endpoints
-- **⚠️ Breaking:** the admin port moved (8081 → 8444) and now requires HTTPS. The CLI `orb register` command is deprecated — it now prints an admin-provisioning hint and exits with code 2 instead of hitting the dead `:8081` endpoint.
-
-### v0.4.5 - Email-Based Namespaces & AI-Powered Queries
-**Released:** November 2025
-- 🤖 AI-Powered Queries via Azure OpenAI GPT-4o
-- 📧 Email-Based Namespace Security
-- 🏗️ Auto-Repository Creation
-- 📥 Complete Clone Workflow
-- 🔄 Full object graph integrity
-
----
-
-**Orbit v0.5.0** - *AI-powered distributed VCS with email-based security, a hardened HTTPS management plane, and natural language queries.* 🌟🤖
-
-*Built with ❤️ by K.Passadis in Rust for performance, security, and developer productivity.*
+*Built by K. Passadis in Rust.*

@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use crate::objects::ObjectId;
 
@@ -68,44 +67,9 @@ impl VosIndex {
         self.entries.remove(path);
     }
 
-    /// Gets file metadata for comparison
-    pub fn get_file_metadata(file_path: &Path) -> Result<(u64, u64), Box<dyn std::error::Error>> {
-        let metadata = fs::metadata(file_path)?;
-        let mtime = metadata
-            .modified()?
-            .duration_since(UNIX_EPOCH)?
-            .as_secs();
-        let size = metadata.len();
-        Ok((mtime, size))
-    }
-
-    /// Checks if a file has changed compared to the index
-    pub fn has_file_changed(&self, path: &str, file_path: &Path) -> Result<bool, Box<dyn std::error::Error>> {
-        // If file is not in index, it's new/untracked
-        let Some(entry) = self.entries.get(path) else {
-            return Ok(true);
-        };
-
-        // Check if file still exists
-        if !file_path.exists() {
-            return Ok(true); // File was deleted
-        }
-
-        // Compare metadata
-        let (current_mtime, current_size) = Self::get_file_metadata(file_path)?;
-        
-        // If timestamp or size changed, file might be modified
-        Ok(entry.mtime != current_mtime || entry.size != current_size)
-    }
-
     /// Gets all tracked file paths
     #[allow(dead_code)]
     pub fn get_tracked_paths(&self) -> Vec<String> {
         self.entries.keys().cloned().collect()
-    }
-
-    /// Clears all entries (for fresh rebuild)
-    pub fn clear(&mut self) {
-        self.entries.clear();
     }
 }

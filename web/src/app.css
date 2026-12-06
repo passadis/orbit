@@ -1,0 +1,13 @@
+@import "tailwindcss";
+
+/* Custom styles for Orbit Web UI */
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Custom variables for Orbit branding */
+:root {
+  --orbit-primary: #3b82f6;
+  --orbit-secondary: #1e40af;
+  --orbit-accent: #06b6d4;
+}

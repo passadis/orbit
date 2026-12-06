@@ -1,7 +1,6 @@
 # Rust build artifacts
 /target/
 **/target/
-Cargo.lock
 
 # Rust debug symbols
 *.pdb
@@ -55,8 +54,11 @@ test-orbit/
 test-status-*/
 benchmark-*/
 
-# Benchmark and performance test results
-*.json
+# Benchmark and performance test results (lockfiles and config JSON ARE committed)
+benchmark-*.json
+*-results.json
+tokens.json
+admin-credentials*
 benchmark-results/
 performance-reports/
 
@@ -92,7 +94,6 @@ perf.data*
 
 # Package manager files (if using alternative package managers)
 yarn.lock
-package-lock.json
 pnpm-lock.yaml
 
 # JetBrains IDEs

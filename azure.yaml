@@ -1,0 +1,37 @@
+# Azure Developer CLI template: Orbit server on Azure Container Apps.
+#
+#   azd auth login
+#   azd up            # Bicep in infra/, image built in ACR (no local Docker), deploy
+#   azd down --purge  # remove everything
+#
+# What you get: HTTPS on a managed certificate (*.azurecontainerapps.io),
+# repositories on an Azure Files share mounted at /data, the bootstrap invite
+# in Key Vault, and this machine enrolled as the first admin.
+name: orbit
+metadata:
+  template: orbit@0.7.0
+
+services:
+  server:
+    project: .
+    language: docker
+    host: containerapp
+    docker:
+      path: Dockerfile
+      remoteBuild: true
+
+hooks:
+  preprovision:
+    posix:
+      shell: sh
+      run: ./infra/hooks/preprovision.sh
+    windows:
+      shell: pwsh
+      run: ./infra/hooks/preprovision.ps1
+  postdeploy:
+    posix:
+      shell: sh
+      run: ./infra/hooks/postdeploy.sh
+    windows:
+      shell: pwsh
+      run: ./infra/hooks/postdeploy.ps1
