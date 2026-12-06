@@ -14,12 +14,18 @@ mod ai;
 // The main application structure for the 'orb' executable
 #[derive(Parser, Debug)]
 #[command(
-    author = "Orbit Development Team", 
-    version = "0.4.5", 
-    about = "The next-generation version control system: ORBIT.", 
+    author = "Orbit Development Team",
+    version = "0.5.0",
+    about = "The next-generation version control system: ORBIT.",
     long_about = "Orbit is a performance-focused, post-quantum secure version control system built on a Virtual Object Store (VOS) architecture. It delivers lightning-fast status checks and superior performance for incremental changes using SHA3-256 cryptographic hashing and content-defined chunking. Now featuring VNP (VOS Network Protocol) for distributed synchronization with complete object graph support and multi-repository architecture."
 )]
 struct OrbCli {
+    /// Authentication token. Overrides $ORBIT_TOKEN and ~/.orb_token.
+    /// Beware: passing secrets on the command line leaks them to shell
+    /// history and the process list. Prefer env vars for interactive use.
+    #[arg(short = 't', long = "token", global = true, env = "ORBIT_TOKEN", hide_env_values = true)]
+    token: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -102,16 +108,23 @@ enum Commands {
     
     /// Clone a repository from a remote Orbit server
     ///
-    /// Creates a new local repository by downloading from a remote server.
-    /// Supports multi-repository servers with repository selection.
+    /// Creates a new local repository by downloading from a remote server,
+    /// then materializes the files at HEAD into the working directory.
+    /// Pass --no-checkout to skip materialization and only populate the
+    /// object store (useful for scripting or low-disk scenarios).
     Clone {
         /// Remote server URL with optional repository path (e.g., server.com:8080/repo-name)
         #[arg(help = "Remote server URL with optional repository path")]
         url: String,
-        
+
         /// Local directory name (optional, defaults to repository name)
         #[arg(help = "Local directory name")]
         directory: Option<String>,
+
+        /// Skip extracting files into the working directory after cloning.
+        /// You can still run `orb checkout` manually afterward.
+        #[arg(long, help = "Skip auto-checkout after clone")]
+        no_checkout: bool,
     },
     
     /// List available repositories on a remote server
@@ -152,32 +165,70 @@ enum Commands {
     },
 }
 
+/// Resolve the authentication token from (in order):
+///   1. --token / -t CLI flag (or $ORBIT_TOKEN via clap's env binding)
+///   2. ~/.orb_token (or %USERPROFILE%\.orb_token on Windows)
+///
+/// Returns a clear error pointing at admin-provisioning if nothing is set —
+/// the legacy `orb register` flow is deprecated as of v0.5.0.
+fn resolve_token(cli_token: Option<&String>) -> Result<String, Box<dyn std::error::Error>> {
+    if let Some(t) = cli_token {
+        let trimmed = t.trim();
+        if !trimmed.is_empty() {
+            // No "Using --token" print: keeping the secret out of logs/CI output.
+            return Ok(trimmed.to_string());
+        }
+    }
+
+    if let Ok(home_dir) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        let token_file = std::path::Path::new(&home_dir).join(".orb_token");
+        if let Ok(token) = std::fs::read_to_string(&token_file) {
+            let trimmed = token.trim();
+            if !trimmed.is_empty() {
+                println!("🔑 Using saved authentication token ({})", token_file.display());
+                return Ok(trimmed.to_string());
+            }
+        }
+    }
+
+    eprintln!("❌ No authentication token found.");
+    eprintln!("💡 Pass it inline:    orb sync <url> --token <your-token>");
+    eprintln!("💡 Or via env:        export ORBIT_TOKEN=\"your-token\"");
+    eprintln!("💡 Or persist it:     printf '%s' \"your-token\" > ~/.orb_token");
+    eprintln!("ℹ️  Tokens are issued by your Orbit administrator from the web UI.");
+    Err("Authentication token required".into())
+}
+
 /// Implementation of the 'orb sync' command logic.
-async fn run_sync(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+async fn run_sync(url: &str, token: Option<&String>) -> Result<(), Box<dyn std::error::Error>> {
     println!("🔄 Connecting to Orbit server: {}", url);
     
     // Parse the URL to determine TLS requirements
     let orbit_url = client_tls::OrbitUrl::parse(url)?;
-    
-    println!("🌐 Establishing {} VNP connection to {}:{}...", 
+
+    // Resolve token before opening a socket — fail fast, no misleading
+    // "establishing connection" line when we'll bail on auth anyway.
+    let auth_token = resolve_token(token)?;
+
+    println!("🌐 Establishing {} VNP connection to {}:{}...",
         if orbit_url.use_tls { "TLS-secured" } else { "PQC-secured" },
-        orbit_url.host, 
+        orbit_url.host,
         orbit_url.port
     );
-    
+
     // Establish connection (TLS or plain TCP)
     if orbit_url.use_tls {
         // TLS connection (use insecure mode for testing with self-signed certificates)
         let tls_client = client_tls::ClientTls::new_insecure()?;
         let tls_stream = tls_client.connect(&orbit_url.host, orbit_url.port, &orbit_url.server_name).await?;
         let (mut reader, mut writer) = tokio::io::split(tls_stream);
-        return run_sync_with_stream(&mut reader, &mut writer, orbit_url.repository.as_deref()).await;
+        return run_sync_with_stream(&mut reader, &mut writer, orbit_url.repository.as_deref(), &auth_token).await;
     } else {
         // Plain TCP connection
         let addr = format!("{}:{}", orbit_url.host, orbit_url.port);
         let stream = tokio::net::TcpStream::connect(&addr).await?;
         let (mut reader, mut writer) = stream.into_split();
-        return run_sync_with_stream(&mut reader, &mut writer, orbit_url.repository.as_deref()).await;
+        return run_sync_with_stream(&mut reader, &mut writer, orbit_url.repository.as_deref(), &auth_token).await;
     }
 }
 
@@ -186,6 +237,7 @@ async fn run_sync_with_stream<R, W>(
     reader: &mut R,
     writer: &mut W,
     repository: Option<&str>,
+    token: &str,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     R: tokio::io::AsyncReadExt + Unpin,
@@ -193,32 +245,7 @@ where
 {
     // Phase 0: Authentication - MANDATORY first step
     println!("🔐 Authenticating with server...");
-    
-    // Try to read token from environment variable or saved token file
-    let token = match std::env::var("ORBIT_TOKEN") {
-        Ok(token) => token,
-        Err(_) => {
-            // Try to read from saved token file in home directory
-            if let Ok(home_dir) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-                let token_file = std::path::Path::new(&home_dir).join(".orb_token");
-                match std::fs::read_to_string(&token_file) {
-                    Ok(token) => {
-                        println!("🔑 Using saved authentication token");
-                        token.trim().to_string()
-                    },
-                    Err(_) => {
-                        eprintln!("❌ No authentication token found.");
-                        eprintln!("💡 Register for a new account: orb register --email your@email.com --server orbit.privapulse.com:8082");
-                        eprintln!("💡 Or set existing token: export ORBIT_TOKEN=\"your-token-here\"");
-                        return Err("Authentication token required".into());
-                    }
-                }
-            } else {
-                eprintln!("❌ Cannot find home directory for token storage");
-                return Err("Authentication token required".into());
-            }
-        }
-    };
+    let token = token.to_string();
     
     // Send authentication token
     vnp::send_command(writer, vnp::VnpCommand::Authenticate(token)).await?;
@@ -324,9 +351,11 @@ where
                     download_complete_object_graph(reader, writer, commit_id).await?;
                 }
                 println!("✅ Downloaded complete object graphs!");
-                
-                // Update HEAD to point to the latest commit
-                repo::update_head_after_sync(&missing_commits)?;
+
+                // HEAD is updated authoritatively at the end of sync via
+                // GetBranchTip, after upload completes. Don't use the old
+                // `missing_commits.last()` hack here — it picks an arbitrary
+                // commit because the slice ordering is non-deterministic.
             }
             
             // Return server commits for upload phase
@@ -466,11 +495,50 @@ where
             }
             
             println!("✅ Uploaded {} commits successfully!", commits_to_upload.len());
+
+            // Advertise our new tip so future clones/pulls land on the right
+            // commit instead of an arbitrary HashMap-iteration order.
+            if let Some(local_head) = local_commits.last() {
+                println!("🌿 Updating remote branch 'main' tip to: {}", local_head);
+                vnp::send_command(writer, vnp::VnpCommand::UpdateBranchTip {
+                    branch: "main".to_string(),
+                    commit_id: local_head.clone(),
+                }).await?;
+                match vnp::recv_command(reader).await? {
+                    vnp::VnpCommand::Ok => {}
+                    vnp::VnpCommand::Error(msg) => {
+                        eprintln!("⚠️  Server refused branch tip update: {}", msg);
+                    }
+                    _ => return Err("Unexpected response to UpdateBranchTip".into()),
+                }
+            }
         } else {
             println!("📤 No new local commits to upload");
         }
     }
-    
+
+    // Phase 1d: Resolve authoritative HEAD from the server. This replaces the
+    // old `commit_ids.last()` hack that picked a non-deterministic commit.
+    println!("🌿 Fetching authoritative branch tip from server...");
+    vnp::send_command(writer, vnp::VnpCommand::GetBranchTip("main".to_string())).await?;
+    match vnp::recv_command(reader).await? {
+        vnp::VnpCommand::BranchTip { branch: _, commit_id } => {
+            if let Some(tip) = commit_id {
+                if let Err(e) = repo::update_head_to(&tip) {
+                    eprintln!("⚠️  Failed to update local HEAD: {}", e);
+                } else {
+                    println!("📍 Local HEAD now points to: {}", tip);
+                }
+            } else {
+                println!("ℹ️  Server has no tip for 'main' yet (empty repo)");
+            }
+        }
+        vnp::VnpCommand::Error(msg) => {
+            eprintln!("⚠️  Server error fetching branch tip: {}", msg);
+        }
+        _ => return Err("Unexpected response to GetBranchTip".into()),
+    }
+
     // Phase 2: Finalization
     vnp::send_command(writer, vnp::VnpCommand::Ready).await?;
     
@@ -831,109 +899,51 @@ fn object_exists_locally(object_id: &str) -> bool {
 
 
 
-/// Validate email format
-fn is_valid_email(email: &str) -> bool {
-    email.contains('@') && 
-    email.len() > 3 &&
-    !email.starts_with('@') &&
-    !email.ends_with('@') &&
-    email.chars().all(|c| c.is_alphanumeric() || "@.-_".contains(c))
-}
-
-/// Register a new user on an Orbit server
-async fn register_user(email: &str, server: &str, username: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
-    println!("📝 Registering new user account...");
-    println!("📧 Email: {}", email);
-    println!("🌐 Server: {}", server);
-    
-    // Validate email format
-    if !is_valid_email(email) {
-        return Err("Invalid email format. Please provide a valid email address (e.g., alice@company.com)".into());
-    }
-    
-    // Use email as username for namespace security (ignore optional username parameter)
-    let username = email;
-    let namespace = email.split('@').next().unwrap_or("user");
-    
-    println!("👤 Username will be based on your email for security.");
-    println!("🏷️  Namespace: {} (auto-granted access to {}//*)", namespace, namespace);
-    
-    // Parse server URL to get admin API endpoint
-    let orbit_url = client_tls::OrbitUrl::parse(server)?;
-    let admin_api_url = format!("http://{}:8081/admin/users", orbit_url.host);
-    
-    println!("🔗 Connecting to Admin API: {}", admin_api_url);
-    
-    // Create user registration request - server will auto-grant namespace access
-    let registration_request = serde_json::json!({
-        "username": username, // Email format for namespace security
-        "repositories": [], // Server auto-grants namespace access (alice@company.com/*)
-        "permissions": {
-            "read": true,
-            "write": true, 
-            "admin": false
-        }
-    });
-    
-    // Send registration request to Admin API
-    let client = reqwest::Client::new();
-    let response = client
-        .post(&admin_api_url)
-        .json(&registration_request)
-        .send()
-        .await?;
-    
-    if response.status().is_success() {
-        let result: serde_json::Value = response.json().await?;
-        
-        if let Some(token) = result.get("token").and_then(|t| t.as_str()) {
-            println!("🎉 Registration successful!");
-            println!("🔑 Your authentication token: {}", token);
-            println!("");
-            println!("💡 To use your token:");
-            println!("   export ORBIT_TOKEN=\"{}\"", token);
-            println!("");
-            println!("🚀 You can now create repositories:");
-            println!("   orb push orbits://{}:{}/<username>/my-project", orbit_url.host, orbit_url.port);
-            
-            // Save token to user's home directory
-            if let Ok(home_dir) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-                let token_file = std::path::Path::new(&home_dir).join(".orb_token");
-                if let Ok(()) = std::fs::write(&token_file, token) {
-                    println!("💾 Token saved to: {}", token_file.display());
-                    println!("💡 Token will be automatically loaded in future sessions");
-                }
-            }
-        } else {
-            return Err("Registration succeeded but no token received".into());
-        }
-    } else {
-        let error_text = response.text().await?;
-        return Err(format!("Registration failed: {}", error_text).into());
-    }
-    
-    Ok(())
+/// `orb register` is deprecated as of v0.5.0. The legacy flow hit the
+/// old plain-HTTP admin endpoint on :8081, which no longer exists; the
+/// v0.5.0 admin API is HTTPS on :8444 and requires an admin Bearer token
+/// (so self-service registration via this CLI isn't possible without a
+/// dedicated invite-token endpoint that hasn't shipped yet).
+///
+/// Until that endpoint exists, the supported flow is admin-provisioning:
+/// the administrator creates the account in the web UI, copies the
+/// one-time token, and shares the snippet with the new user.
+fn register_deprecated(email: &str, server: &str) {
+    eprintln!("⚠️  `orb register` is deprecated as of v0.5.0.");
+    eprintln!();
+    eprintln!("Self-service registration via the CLI is not supported in this release.");
+    eprintln!("The admin API now requires an authenticated admin token.");
+    eprintln!();
+    eprintln!("To get an account for {}:", email);
+    eprintln!("  1. Ask your Orbit administrator to create your user in the web UI:");
+    eprintln!("     → https://<your-orbit-web-host>/admin");
+    eprintln!("  2. They'll send you a snippet like:");
+    eprintln!("       export ORBIT_TOKEN=\"<your-token>\"");
+    eprintln!("       orb sync orbits://{}/<namespace>/my-first-repo", server);
+    eprintln!("  3. Paste it into your terminal.");
+    eprintln!();
+    eprintln!("Once you have a token you can also pass it inline:");
+    eprintln!("  orb sync <url> --token <your-token>");
 }
 
 /// List available repositories on a remote server
-async fn list_repositories(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+async fn list_repositories(url: &str, token: Option<&String>) -> Result<(), Box<dyn std::error::Error>> {
     println!("🔍 Listing repositories on server: {}", url);
-    
-    // Parse the URL to determine TLS requirements
+
+    let auth_token = resolve_token(token)?;
     let orbit_url = client_tls::OrbitUrl::parse(url)?;
-    
+
     println!("🌐 Connecting to {}:{}...", orbit_url.host, orbit_url.port);
-    
-    // Establish connection
+
     if orbit_url.use_tls {
         let tls_client = client_tls::ClientTls::new_insecure()?;
         let tls_stream = tls_client.connect(&orbit_url.host, orbit_url.port, &orbit_url.server_name).await?;
         let (mut reader, mut writer) = tokio::io::split(tls_stream);
-        list_repositories_impl(&mut reader, &mut writer).await
+        list_repositories_impl(&mut reader, &mut writer, &auth_token).await
     } else {
         let stream = tokio::net::TcpStream::connect(format!("{}:{}", orbit_url.host, orbit_url.port)).await?;
         let (mut reader, mut writer) = stream.into_split();
-        list_repositories_impl(&mut reader, &mut writer).await
+        list_repositories_impl(&mut reader, &mut writer, &auth_token).await
     }
 }
 
@@ -941,40 +951,14 @@ async fn list_repositories(url: &str) -> Result<(), Box<dyn std::error::Error>> 
 async fn list_repositories_impl<R, W>(
     reader: &mut R,
     writer: &mut W,
+    token: &str,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     R: tokio::io::AsyncReadExt + Unpin,
     W: tokio::io::AsyncWriteExt + Unpin,
 {
-    // Authenticate first - load token from environment or file
-    let token = match std::env::var("ORBIT_TOKEN") {
-        Ok(token) => {
-            println!("🔑 Using environment token");
-            token
-        }
-        Err(_) => {
-            // Try to read from saved token file in home directory
-            if let Ok(home_dir) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-                let token_file = std::path::Path::new(&home_dir).join(".orb_token");
-                match std::fs::read_to_string(&token_file) {
-                    Ok(token) => {
-                        println!("🔑 Using saved authentication token");
-                        token.trim().to_string()
-                    },
-                    Err(_) => {
-                        eprintln!("❌ No authentication token found.");
-                        eprintln!("💡 Register for a new account: orb register --email your@email.com --server orbit.privapulse.com:8082");
-                        eprintln!("💡 Or set existing token: export ORBIT_TOKEN=\"your-token-here\"");
-                        return Err("Authentication token required".into());
-                    }
-                }
-            } else {
-                eprintln!("❌ Cannot find home directory for token storage");
-                return Err("Authentication token required".into());
-            }
-        }
-    };
-    
+    let token = token.to_string();
+
     println!("🔐 Authenticating with server...");
     vnp::send_command(writer, vnp::VnpCommand::Authenticate(token)).await?;
     
@@ -1023,39 +1007,37 @@ where
 }
 
 /// Clone a repository from a remote server
-async fn clone_repository(url: &str, directory: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+async fn clone_repository(url: &str, directory: Option<&str>, token: Option<&String>, no_checkout: bool) -> Result<(), Box<dyn std::error::Error>> {
     println!("📥 Cloning repository from: {}", url);
-    
-    // Parse the full URL to extract repository information
+
+    // Resolve token before any filesystem mutation — fail fast.
+    let auth_token = resolve_token(token)?;
+
     let orbit_url = client_tls::OrbitUrl::parse(url)?;
     let repo_name = orbit_url.repository.as_deref();
-    
-    // Determine local directory name
+
     let local_dir = match directory {
         Some(dir) => dir.to_string(),
         None => repo_name.unwrap_or("orbit-repo").to_string(),
     };
-    
-    // Create local directory and initialize
+
     std::fs::create_dir_all(&local_dir)?;
     std::env::set_current_dir(&local_dir)?;
-    
-    // Initialize Orbit repository
+
     repo::init()?;
     println!("✅ Initialized local repository in: {}", local_dir);
-    
-    // Connect and sync
+
     println!("🌐 Connecting to {}:{}...", orbit_url.host, orbit_url.port);
-    
+
     if orbit_url.use_tls {
         let tls_client = client_tls::ClientTls::new_insecure()?;
         let tls_stream = tls_client.connect(&orbit_url.host, orbit_url.port, &orbit_url.server_name).await?;
         let (mut reader, mut writer) = tokio::io::split(tls_stream);
-        clone_repository_impl(&mut reader, &mut writer, repo_name).await
+        clone_repository_impl(&mut reader, &mut writer, repo_name, &auth_token, no_checkout).await
     } else {
         let stream = tokio::net::TcpStream::connect(format!("{}:{}", orbit_url.host, orbit_url.port)).await?;
         let (mut reader, mut writer) = stream.into_split();
-        clone_repository_impl(&mut reader, &mut writer, repo_name).await
+        clone_repository_impl(&mut reader, &mut writer, repo_name, &auth_token, no_checkout).await
     }
 }
 
@@ -1064,43 +1046,18 @@ async fn clone_repository_impl<R, W>(
     reader: &mut R,
     writer: &mut W,
     repo_name: Option<&str>,
+    token: &str,
+    no_checkout: bool,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     R: tokio::io::AsyncReadExt + Unpin,
     W: tokio::io::AsyncWriteExt + Unpin,
 {
-    // Authenticate first - load token from environment or file
-    let token = match std::env::var("ORBIT_TOKEN") {
-        Ok(token) => {
-            println!("🔑 Using environment token");
-            token
-        }
-        Err(_) => {
-            // Try to read from saved token file in home directory
-            if let Ok(home_dir) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-                let token_file = std::path::Path::new(&home_dir).join(".orb_token");
-                match std::fs::read_to_string(&token_file) {
-                    Ok(token) => {
-                        println!("🔑 Using saved authentication token");
-                        token.trim().to_string()
-                    },
-                    Err(_) => {
-                        eprintln!("❌ No authentication token found.");
-                        eprintln!("💡 Register for a new account: orb register --email your@email.com --server orbit.privapulse.com:8082");
-                        eprintln!("💡 Or set existing token: export ORBIT_TOKEN=\"your-token-here\"");
-                        return Err("Authentication token required".into());
-                    }
-                }
-            } else {
-                eprintln!("❌ Cannot find home directory for token storage");
-                return Err("Authentication token required".into());
-            }
-        }
-    };
-    
+    let token = token.to_string();
+
     println!("🔐 Authenticating with server...");
     vnp::send_command(writer, vnp::VnpCommand::Authenticate(token)).await?;
-    
+
     // Wait for authentication result
     match vnp::recv_command(reader).await? {
         vnp::VnpCommand::AuthResult { success, message } => {
@@ -1119,7 +1076,7 @@ where
             return Err("Unexpected authentication response".into());
         }
     }
-    
+
     // If specific repository requested, select it first
     if let Some(repo) = repo_name {
         println!("📂 Selecting repository: {}", repo);
@@ -1209,6 +1166,18 @@ where
         download_complete_object_graph(reader, writer, commit_id).await?;
     }
 
+    // Resolve authoritative HEAD from the server before signaling completion.
+    println!("🌿 Fetching authoritative branch tip from server...");
+    vnp::send_command(writer, vnp::VnpCommand::GetBranchTip("main".to_string())).await?;
+    let server_tip: Option<String> = match vnp::recv_command(reader).await? {
+        vnp::VnpCommand::BranchTip { branch: _, commit_id } => commit_id,
+        vnp::VnpCommand::Error(msg) => {
+            eprintln!("⚠️  Server error fetching branch tip: {}", msg);
+            None
+        }
+        _ => return Err("Unexpected response to GetBranchTip".into()),
+    };
+
     // Signal completion
     vnp::send_command(writer, vnp::VnpCommand::Ready).await?;
 
@@ -1224,13 +1193,42 @@ where
             return Err("Unexpected response from server".into());
         }
     }
-    
-    // Update HEAD to point to the latest commit after cloning
-    if !missing_commits.is_empty() {
-        repo::update_head_after_sync(&missing_commits)?;
-        println!("📍 Updated HEAD to: {}", missing_commits.last().unwrap());
+
+    // Apply the server-reported tip to local HEAD.
+    let head_for_checkout: Option<String> = match server_tip {
+        Some(tip) => {
+            repo::update_head_to(&tip)?;
+            println!("📍 HEAD set to server tip: {}", tip);
+            Some(tip)
+        }
+        None => {
+            // No tip yet — pre-v0.5.0 server or genuinely empty repo. Fall
+            // back to the old heuristic only so older servers keep working.
+            if !missing_commits.is_empty() {
+                let fallback = missing_commits.last().unwrap().clone();
+                repo::update_head_to(&fallback)?;
+                println!("📍 HEAD set to last received commit (server reported no tip): {}", fallback);
+                Some(fallback)
+            } else {
+                None
+            }
+        }
+    };
+
+    // Auto-checkout: materialize files at HEAD so the working dir actually
+    // contains the user's repo. This is what git users expect from `clone`.
+    if let Some(head) = head_for_checkout {
+        if no_checkout {
+            println!("⏭️  Skipping checkout (--no-checkout). Run `orb checkout` to materialize files.");
+        } else {
+            println!("📂 Materializing files from HEAD...");
+            if let Err(e) = checkout_commit(Some(&head)) {
+                eprintln!("⚠️  Auto-checkout failed: {}", e);
+                eprintln!("ℹ️  Object store is intact — run `orb checkout` manually to recover.");
+            }
+        }
     }
-    
+
     println!("✅ Repository cloned successfully!");
     Ok(())
 }
@@ -1329,7 +1327,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         },
         Commands::Sync { url } => {
-            match run_sync(url).await {
+            match run_sync(url, cli.token.as_ref()).await {
                 Ok(_) => {},
                 Err(e) => eprintln!("❌ Sync failed: {}", e),
             }
@@ -1339,23 +1337,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("❌ Checkout failed: {}", e);
             }
         }
-        Commands::Clone { url, directory } => {
-            match clone_repository(url, directory.as_deref()).await {
+        Commands::Clone { url, directory, no_checkout } => {
+            match clone_repository(url, directory.as_deref(), cli.token.as_ref(), *no_checkout).await {
                 Ok(()) => println!("✅ Repository cloned successfully!"),
                 Err(e) => eprintln!("❌ Clone failed: {}", e),
             }
         }
         Commands::ListRepos { url } => {
-            match list_repositories(url).await {
+            match list_repositories(url, cli.token.as_ref()).await {
                 Ok(()) => println!("✅ Repository list retrieved!"),
                 Err(e) => eprintln!("❌ Failed to list repositories: {}", e),
             }
         }
-        Commands::Register { email, server, username } => {
-            match register_user(email, server, username.as_deref()).await {
-                Ok(()) => println!("✅ User registration successful!"),
-                Err(e) => eprintln!("❌ Registration failed: {}", e),
-            }
+        Commands::Register { email, server, .. } => {
+            register_deprecated(email, server);
+            std::process::exit(2);
         }
         Commands::Ai { message } => {
             match run_ai_query(message).await {

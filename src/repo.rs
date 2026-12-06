@@ -160,6 +160,13 @@ fn update_head(commit_id: &ObjectId) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+/// Public helper used by sync/clone to overwrite HEAD with the authoritative
+/// branch tip reported by the server. Replaces the old "last commit in an
+/// unordered slice" heuristic.
+pub fn update_head_to(commit_id: &ObjectId) -> Result<(), std::io::Error> {
+    update_head(commit_id)
+}
+
 /// Gets local commit IDs for synchronization with remote repositories
 pub fn get_local_commits() -> Result<Vec<ObjectId>, std::io::Error> {
     let mut commits = Vec::new();
