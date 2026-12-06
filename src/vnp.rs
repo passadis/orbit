@@ -40,6 +40,17 @@ pub enum VnpCommand {
     
     /// Server: Requests client to send a specific object
     SendObject(ObjectId),
+
+    /// Client: Ask the server which commit a branch currently points to.
+    /// Added in v0.5.0 to give clients a deterministic HEAD after clone/sync;
+    /// the old behavior was to use the last entry of an unordered commit set.
+    GetBranchTip(String), // branch name (e.g. "main")
+    /// Server: Response to GetBranchTip. `commit_id` is None when the branch
+    /// does not exist yet (fresh repo before first push).
+    BranchTip { branch: String, commit_id: Option<ObjectId> },
+    /// Client: Set a branch to point at a specific commit. The server validates
+    /// the commit exists in its store and requires write permission.
+    UpdateBranchTip { branch: String, commit_id: ObjectId },
     
     /// Client: Requests complete object graph for a commit (recursively gets trees, files, chunks)
     GetCompleteGraph(ObjectId),
