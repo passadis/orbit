@@ -176,3 +176,14 @@ jobs:
           # No credential works without a device key.
           test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:18443/v1/me)" = 401
           orb server stop
+
+  # Final releases only, after the smoke test passed: refresh the installer
+  # site (get.orbitvcs.com) with this release's install.sh / install.ps1.
+  site:
+    needs: smoke
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    uses: ./.github/workflows/site.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

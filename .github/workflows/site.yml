@@ -1,0 +1,44 @@
+# Installer site on GitHub Pages (custom domain get.orbitvcs.com):
+#
+#   curl -fsSL https://get.orbitvcs.com | sh
+#   irm https://get.orbitvcs.com/install.ps1 | iex
+#
+# Serves install.sh and install.ps1 from the latest *final* release, so the
+# installer changes only when a release does, never on a merge to main.
+# Runs after each final release (called from release.yml) or by hand:
+#   gh workflow run site.yml
+name: site
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Installers from the latest release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          mkdir site
+          gh release download -R "$GITHUB_REPOSITORY" -p install.sh -p install.ps1 -D site   # no tag: latest (pre-releases never are)
+          cp site/install.sh site/index.html     # the bare domain is the sh installer
+          touch site/.nojekyll
+          ls -l site
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4
