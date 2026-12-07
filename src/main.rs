@@ -160,8 +160,8 @@ enum AiCmd {
         model: Option<String>,
         #[arg(long)]
         base_url: Option<String>,
-        #[arg(long, help = "Environment variable that holds the API key")]
-        api_key_env: Option<String>,
+        #[arg(long = "api-key-env", help = "Environment variable that holds the API key")]
+        env_var: Option<String>,
     },
     /// Show the configured model and send a test request
     Status,
@@ -207,8 +207,8 @@ async fn run(cli: OrbCli) -> R<()> {
         Commands::Trust { url, fingerprint, yes } => client_tls::trust(&url, fingerprint.as_deref(), yes).await?,
         Commands::Admin { server, cmd } => admin::run(server.as_deref(), cmd).await?,
         Commands::Mcp => mcp::serve()?,
-        Commands::Ai(AiArgs { cmd: Some(AiCmd::Setup { provider, model, base_url, api_key_env }), .. }) => {
-            ai::setup(ai::SetupArgs { provider, model, base_url, api_key_env }).await?
+        Commands::Ai(AiArgs { cmd: Some(AiCmd::Setup { provider, model, base_url, env_var }), .. }) => {
+            ai::setup(ai::SetupArgs { provider, model, base_url, env_var }).await?
         }
         Commands::Ai(AiArgs { cmd: Some(AiCmd::Status), .. }) => ai::status().await?,
         Commands::Ai(AiArgs { question: Some(q), .. }) => {

@@ -42,7 +42,8 @@ pub struct AiConfig {
     /// Name of the environment variable holding the API key. None for
     /// keyless local servers such as Ollama.
     #[serde(default)]
-    pub api_key_env: Option<String>,
+    #[serde(rename = "api_key_env")]
+    pub env_var: Option<String>,
     /// Stored key (only if the user chose to store it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -57,7 +58,7 @@ impl std::fmt::Debug for AiConfig {
             .field("provider", &self.provider)
             .field("base_url", &self.base_url)
             .field("model", &self.model)
-            .field("api_key_env", &self.api_key_env)
+            .field("env_var", &self.env_var)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("api_version", &self.api_version)
             .finish()
@@ -93,7 +94,7 @@ impl AiConfig {
             let provider: Provider = serde_json::from_value(serde_json::Value::String(provider.to_lowercase()))
                 .map_err(|_| "ORBIT_AI_PROVIDER must be anthropic, openai or azure")?;
             let base_url = std::env::var("ORBIT_AI_BASE_URL").unwrap_or_else(|_| default_base_url(&provider).to_string());
-            return Ok(AiConfig { provider, base_url, model, api_key_env: Some("ORBIT_AI_API_KEY".into()), api_key: None, api_version: None });
+            return Ok(AiConfig { provider, base_url, model, env_var: Some("ORBIT_AI_API_KEY".into()), api_key: None, api_version: None });
         }
         let path = config_path()?;
         if path.exists() {
@@ -104,7 +105,7 @@ impl AiConfig {
                 provider: Provider::Azure,
                 base_url: endpoint,
                 model: std::env::var("AZURE_OPENAI_DEPLOYMENT").unwrap_or_else(|_| "gpt-4o".into()),
-                api_key_env: Some("AZURE_OPENAI_API_KEY".into()),
+                env_var: Some("AZURE_OPENAI_API_KEY".into()),
                 api_key: None,
                 api_version: std::env::var("AZURE_OPENAI_API_VERSION").ok(),
             });
@@ -113,7 +114,7 @@ impl AiConfig {
             #[derive(Deserialize)]
             struct Legacy { endpoint: String, api_key: String, deployment_name: String, api_version: String }
             let l: Legacy = serde_json::from_str(&std::fs::read_to_string(legacy)?)?;
-            return Ok(AiConfig { provider: Provider::Azure, base_url: l.endpoint, model: l.deployment_name, api_key_env: None, api_key: Some(l.api_key), api_version: Some(l.api_version) });
+            return Ok(AiConfig { provider: Provider::Azure, base_url: l.endpoint, model: l.deployment_name, env_var: None, api_key: Some(l.api_key), api_version: Some(l.api_version) });
         }
         Err("No AI model configured. Run `orb ai setup` to connect one.".into())
     }
@@ -122,7 +123,7 @@ impl AiConfig {
         if let Some(k) = &self.api_key {
             return Ok(Some(k.clone()));
         }
-        match &self.api_key_env {
+        match &self.env_var {
             None => Ok(None),
             Some(var) => std::env::var(var)
                 .map(Some)
@@ -144,12 +145,12 @@ impl AiConfig {
 
     pub fn describe(&self) -> String {
         // Says where the key comes from, never the key itself.
-        let key = match (self.api_key.is_some(), &self.api_key_env) {
+        let source = match (self.api_key.is_some(), &self.env_var) {
             (true, _) => "stored in config".to_string(),
             (false, Some(v)) => format!("${}{}", v, if std::env::var(v).is_ok() { "" } else { " (NOT SET)" }),
             (false, None) => "none (local)".to_string(),
         };
-        format!("provider={:?} model={} url={} key={}", self.provider, self.model, self.base_url, key)
+        format!("provider={:?} model={} url={} key={}", self.provider, self.model, self.base_url, source)
     }
 }
 
@@ -267,7 +268,7 @@ pub struct SetupArgs {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub base_url: Option<String>,
-    pub api_key_env: Option<String>,
+    pub env_var: Option<String>,
 }
 
 /// `orb ai setup`. Interactive unless --provider and --model are given.
@@ -305,7 +306,7 @@ pub async fn setup(args: SetupArgs) -> R<()> {
             provider: Provider::Anthropic,
             base_url: ask_or(&args.base_url, "Base URL", "https://api.anthropic.com")?,
             model: ask_or(&args.model, "Model", ANTHROPIC_DEFAULT_MODEL)?,
-            api_key_env: Some(ask_or(&args.api_key_env, "API key env var", "ANTHROPIC_API_KEY")?),
+            env_var: Some(ask_or(&args.env_var, "API key env var", "ANTHROPIC_API_KEY")?),
             api_key: None,
             api_version: None,
         },
@@ -313,7 +314,7 @@ pub async fn setup(args: SetupArgs) -> R<()> {
             provider: Provider::Openai,
             base_url: ask_or(&args.base_url, "Base URL", "http://localhost:11434/v1")?,
             model: ask_or(&args.model, "Model", local.first().map(String::as_str).unwrap_or("llama3.2"))?,
-            api_key_env: None,
+            env_var: None,
             api_key: None,
             api_version: None,
         },
@@ -321,7 +322,7 @@ pub async fn setup(args: SetupArgs) -> R<()> {
             provider: Provider::Openai,
             base_url: ask_or(&args.base_url, "Base URL (ending in /v1)", "https://api.openai.com/v1")?,
             model: ask_or(&args.model, "Model", "")?,
-            api_key_env: Some(ask_or(&args.api_key_env, "API key env var", "OPENAI_API_KEY")?).filter(|s| !s.is_empty()),
+            env_var: Some(ask_or(&args.env_var, "API key env var", "OPENAI_API_KEY")?).filter(|s| !s.is_empty()),
             api_key: None,
             api_version: None,
         },
@@ -329,7 +330,7 @@ pub async fn setup(args: SetupArgs) -> R<()> {
             provider: Provider::Azure,
             base_url: ask_or(&args.base_url, "Endpoint (https://<resource>.openai.azure.com)", "")?,
             model: ask_or(&args.model, "Deployment name", "")?,
-            api_key_env: Some(ask_or(&args.api_key_env, "API key env var", "AZURE_OPENAI_API_KEY")?),
+            env_var: Some(ask_or(&args.env_var, "API key env var", "AZURE_OPENAI_API_KEY")?),
             api_key: None,
             api_version: Some("2024-10-21".into()),
         },
