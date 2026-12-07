@@ -129,7 +129,7 @@ fn now_unix() -> i64 {
 }
 
 impl Client {
-    pub fn new(origin: &str, insecure: bool) -> R<Self> {
+    pub fn new(origin: &str) -> R<Self> {
         let mut b = reqwest::Client::builder()
             .user_agent(concat!("orb/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(15))
@@ -138,10 +138,6 @@ impl Client {
             for cert in reqwest::Certificate::from_pem_bundle(&pem)? {
                 b = b.add_root_certificate(cert);
             }
-        }
-        if insecure {
-            eprintln!("⚠️  TLS certificate verification is DISABLED (--insecure)");
-            b = b.danger_accept_invalid_certs(true);
         }
         let cred = match load_credential(origin) {
             Some(c) => Some((c.clone(), DeviceKey::from_secret_b64(&c.secret_key)?)),
@@ -240,7 +236,6 @@ pub struct LoginArgs {
     pub device: Option<String>,
     pub github_actions: bool,
     pub ttl: Option<u64>,
-    pub insecure: bool,
 }
 
 fn default_device_name() -> String {
@@ -251,7 +246,7 @@ fn default_device_name() -> String {
 
 pub async fn login(a: LoginArgs) -> R<()> {
     let url = RepoUrl::parse(&a.server)?;
-    let client = Client::new(&url.origin, a.insecure)?;
+    let client = Client::new(&url.origin)?;
     let key = DeviceKey::generate()?;
     let mut req = EnrollRequest {
         public_key: key.public_b64(),
@@ -366,9 +361,9 @@ async fn device_code_flow(oidc: &OidcInfo) -> R<String> {
     Err("sign-in timed out".into())
 }
 
-pub async fn logout(server: &str, insecure: bool) -> R<()> {
+pub async fn logout(server: &str) -> R<()> {
     let url = RepoUrl::parse(server)?;
-    let client = Client::new(&url.origin, insecure)?;
+    let client = Client::new(&url.origin)?;
     let (Some(email), Some(kid)) = (client.email().map(str::to_string), client.key_id().map(str::to_string)) else {
         println!("ℹ️  Not logged in to {}", url.origin);
         return Ok(());
@@ -382,7 +377,7 @@ pub async fn logout(server: &str, insecure: bool) -> R<()> {
     Ok(())
 }
 
-pub async fn whoami(server: Option<&str>, insecure: bool) -> R<()> {
+pub async fn whoami(server: Option<&str>) -> R<()> {
     let servers: Vec<String> = match server {
         Some(s) => vec![RepoUrl::parse(s)?.origin],
         None => all_credentials().into_iter().map(|c| c.server).collect(),
@@ -392,7 +387,7 @@ pub async fn whoami(server: Option<&str>, insecure: bool) -> R<()> {
         return Ok(());
     }
     for origin in servers {
-        let client = Client::new(&origin, insecure)?;
+        let client = Client::new(&origin)?;
         match client.json::<(), Me>(reqwest::Method::GET, "/v1/me", None).await {
             Ok(me) => println!(
                 "✅ {}  {}  namespace {}/*  {}{}  key {}",

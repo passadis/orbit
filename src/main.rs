@@ -30,11 +30,6 @@ type R<T> = Result<T, Box<dyn Error>>;
                   there are no tokens or passwords to leak."
 )]
 struct OrbCli {
-    /// Skip TLS certificate verification (unsafe; for throwaway test servers).
-    /// Prefer `orb trust <url>` or ORBIT_CA_CERT for a self-signed server.
-    #[arg(long, global = true)]
-    insecure: bool,
-
     #[command(subcommand)]
     command: Commands,
 }
@@ -191,7 +186,6 @@ fn build_repo_context() -> R<ai::RepoContext> {
 }
 
 async fn run(cli: OrbCli) -> R<()> {
-    let insecure = cli.insecure || std::env::var("ORBIT_INSECURE_SKIP_VERIFY").map_or(false, |v| v == "1");
     match cli.command {
         Commands::Init => repo::init()?,
         Commands::Save { message } => {
@@ -201,17 +195,17 @@ async fn run(cli: OrbCli) -> R<()> {
         Commands::History => history::show_history()?,
         Commands::Revert { files } => history::revert_files(files)?,
         Commands::Fetch { url, target } => fetch::fetch_git_repository(&url, target.as_deref())?,
-        Commands::Sync { url, force } => sync::sync(sync::SyncArgs { url, force, insecure }).await?,
+        Commands::Sync { url, force } => sync::sync(sync::SyncArgs { url, force }).await?,
         Commands::Checkout { commit_id } => sync::checkout(commit_id.as_deref())?,
-        Commands::Clone { url, directory, no_checkout } => sync::clone(&url, directory.as_deref(), insecure, no_checkout).await?,
-        Commands::ListRepos { server } => sync::list_repos(server.as_deref(), insecure).await?,
+        Commands::Clone { url, directory, no_checkout } => sync::clone(&url, directory.as_deref(), no_checkout).await?,
+        Commands::ListRepos { server } => sync::list_repos(server.as_deref()).await?,
         Commands::Login { server, invite, device, github_actions, ttl } => {
-            remote::login(remote::LoginArgs { server, invite, device, github_actions, ttl, insecure }).await?
+            remote::login(remote::LoginArgs { server, invite, device, github_actions, ttl }).await?
         }
-        Commands::Logout { server } => remote::logout(&server, insecure).await?,
-        Commands::Whoami { server } => remote::whoami(server.as_deref(), insecure).await?,
+        Commands::Logout { server } => remote::logout(&server).await?,
+        Commands::Whoami { server } => remote::whoami(server.as_deref()).await?,
         Commands::Trust { url, fingerprint, yes } => client_tls::trust(&url, fingerprint.as_deref(), yes).await?,
-        Commands::Admin { server, cmd } => admin::run(server.as_deref(), insecure, cmd).await?,
+        Commands::Admin { server, cmd } => admin::run(server.as_deref(), cmd).await?,
         Commands::Mcp => mcp::serve()?,
         Commands::Ai(AiArgs { cmd: Some(AiCmd::Setup { provider, model, base_url, api_key_env }), .. }) => {
             ai::setup(ai::SetupArgs { provider, model, base_url, api_key_env }).await?

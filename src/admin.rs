@@ -76,9 +76,9 @@ fn print_invite(origin: &str, r: &InviteResponse) {
     println!("   Send it over a channel you trust; it is shown only once.");
 }
 
-pub async fn run(server: Option<&str>, insecure: bool, cmd: AdminCmd) -> R<()> {
+pub async fn run(server: Option<&str>, cmd: AdminCmd) -> R<()> {
     let origin = default_origin(server)?;
-    let c = Client::new(&origin, insecure)?;
+    let c = Client::new(&origin)?;
     match cmd {
         AdminCmd::Users => {
             let users: Vec<UserView> = c.json::<(), _>(Method::GET, "/v1/admin/users", None).await?;

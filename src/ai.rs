@@ -31,7 +31,7 @@ pub enum Provider {
     Azure,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AiConfig {
     pub provider: Provider,
     /// Base URL. anthropic: https://api.anthropic.com ; openai-compatible:
@@ -48,6 +48,20 @@ pub struct AiConfig {
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_version: Option<String>,
+}
+
+/// Debug without the stored API key, so `{:?}` can never print it.
+impl std::fmt::Debug for AiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiConfig")
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key_env", &self.api_key_env)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("api_version", &self.api_version)
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -129,10 +143,11 @@ impl AiConfig {
     }
 
     pub fn describe(&self) -> String {
-        let key = match (&self.api_key, &self.api_key_env) {
-            (Some(_), _) => "stored in config".to_string(),
-            (None, Some(v)) => format!("${}{}", v, if std::env::var(v).is_ok() { "" } else { " (NOT SET)" }),
-            (None, None) => "none (local)".to_string(),
+        // Says where the key comes from, never the key itself.
+        let key = match (self.api_key.is_some(), &self.api_key_env) {
+            (true, _) => "stored in config".to_string(),
+            (false, Some(v)) => format!("${}{}", v, if std::env::var(v).is_ok() { "" } else { " (NOT SET)" }),
+            (false, None) => "none (local)".to_string(),
         };
         format!("provider={:?} model={} url={} key={}", self.provider, self.model, self.base_url, key)
     }

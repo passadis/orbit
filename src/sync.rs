@@ -550,7 +550,6 @@ fn merge_into_worktree(ours: &str, theirs: &str) -> R<Vec<String>> {
 pub struct SyncArgs {
     pub url: Option<String>,
     pub force: bool,
-    pub insecure: bool,
 }
 
 async fn ensure_repo(c: &Client, repo: &str) -> R<()> {
@@ -579,7 +578,7 @@ pub async fn sync(a: SyncArgs) -> R<()> {
     };
     let url = RepoUrl::parse(&url_s)?;
     let repo = url.require_repo()?.to_string();
-    let c = Client::new(&url.origin, a.insecure)?;
+    let c = Client::new(&url.origin)?;
     ensure_repo(&c, &repo).await?;
     let canonical = format!("{}/{}", url.origin, repo);
     if saved_remote().as_deref() != Some(canonical.as_str()) {
@@ -644,14 +643,14 @@ pub async fn sync(a: SyncArgs) -> R<()> {
     Ok(())
 }
 
-pub async fn clone(url_s: &str, directory: Option<&str>, insecure: bool, no_checkout: bool) -> R<()> {
+pub async fn clone(url_s: &str, directory: Option<&str>, no_checkout: bool) -> R<()> {
     let url = RepoUrl::parse(url_s)?;
     let repo = url.require_repo()?.to_string();
     let local_dir = directory.map(str::to_string).unwrap_or_else(|| repo.rsplit('/').next().unwrap().to_string());
     if Path::new(&local_dir).join(".orb").exists() {
         return Err(format!("'{}' is already an Orbit repository", local_dir).into());
     }
-    let c = Client::new(&url.origin, insecure)?;
+    let c = Client::new(&url.origin)?;
     // Check access before touching the filesystem.
     ensure_repo(&c, &repo).await?;
     std::fs::create_dir_all(&local_dir)?;
@@ -676,9 +675,9 @@ pub async fn clone(url_s: &str, directory: Option<&str>, insecure: bool, no_chec
     Ok(())
 }
 
-pub async fn list_repos(server: Option<&str>, insecure: bool) -> R<()> {
+pub async fn list_repos(server: Option<&str>) -> R<()> {
     let origin = crate::remote::default_origin(server)?;
-    let c = Client::new(&origin, insecure)?;
+    let c = Client::new(&origin)?;
     let list: RepoList = c.json::<(), _>(Method::GET, "/v1/repos", None).await?;
     if list.repositories.is_empty() {
         println!("📂 No repositories you can access on {} yet", origin);

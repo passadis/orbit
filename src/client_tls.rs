@@ -2,7 +2,6 @@
 //!
 //! Every request goes through reqwest with the public web PKI. On top of it
 //! the client trusts certificates pinned with `orb trust` and ORBIT_CA_CERT.
-//! `--insecure` disables verification and says so on stderr.
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::pem::PemObject;

@@ -298,7 +298,6 @@ async fn start(p: &Paths, port: u16, foreground: bool, public: bool, admin: Opti
                 device: None,
                 github_actions: false,
                 ttl: None,
-                insecure: false,
             })
             .await?;
         }
