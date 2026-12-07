@@ -37,7 +37,8 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-musl,  os: ubuntu-latest,  cross: true }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-latest,  cross: true }
-          - { target: x86_64-apple-darwin,        os: macos-13 }
+          # macos-13 (the last Intel runner) is retired: cross-compile on Apple Silicon.
+          - { target: x86_64-apple-darwin,        os: macos-latest }
           - { target: aarch64-apple-darwin,       os: macos-latest }
           - { target: x86_64-pc-windows-msvc,     os: windows-latest }
           - { target: aarch64-pc-windows-msvc,    os: windows-latest }

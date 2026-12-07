@@ -31,7 +31,7 @@ Write-Host ""
 Write-Host "Orbit server: $url  (web admin: $url/login)"
 if ($enrolled) { Write-Host "This machine is enrolled as $admin." }
 else {
-    Write-Host "Enroll as $admin (single use, valid 72 h):"
+    Write-Host "Enroll as $admin (single use, valid 7 days):"
     Write-Host "    orb login $url --invite (azd env get-value ORBIT_BOOTSTRAP_INVITE)"
     Write-Host "Install orb first if needed:  irm https://raw.githubusercontent.com/passadis/orbit/main/install.ps1 | iex"
 }
