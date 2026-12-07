@@ -1,9 +1,9 @@
-use git2::{Repository, Oid, ObjectType, TreeWalkMode, TreeWalkResult};
+use git2::{Repository, Oid, ObjectType};
 use std::fs;
 use std::path::Path;
 use std::collections::HashMap;
 use crate::vos;
-use crate::objects::{ObjectId, Commit, Directory, File, DirectoryEntry};
+use crate::objects::{ObjectId, Commit, Directory, DirectoryEntry};
 use crate::repo;
 
 /// Fetches a Git repository and converts it to Orbit VOS format
@@ -56,147 +56,77 @@ pub fn fetch_git_repository(url: &str, target_dir: Option<&str>) -> Result<(), B
     Ok(())
 }
 
-/// Converts Git commit history to Orbit VOS format
+/// Converts Git history to Orbit, parents before children, so every Orbit
+/// commit can reference its already-converted parents and HEAD ends on the
+/// commit Git's HEAD points to.
 fn convert_git_history(git_repo: &Repository) -> Result<(), Box<dyn std::error::Error>> {
-    let mut commit_count = 0;
-    let mut converted_commits: HashMap<Oid, ObjectId> = HashMap::new();
-    
-    // Get HEAD commit
-    let head = git_repo.head()?;
-    let head_commit = head.peel_to_commit()?;
-    
-    // Traverse Git history (simple linear traversal for MVP)
-    let mut commits_to_process = vec![head_commit];
-    
-    // Process commits in reverse chronological order
-    while let Some(git_commit) = commits_to_process.pop() {
-        let git_oid = git_commit.id();
-        
-        // Skip if already processed
-        if converted_commits.contains_key(&git_oid) {
-            continue;
-        }
-        
-        commit_count += 1;
-        println!("  📝 Converting commit {}: {}", commit_count, git_oid);
-        
-        // Convert Git tree to Orbit directory structure
-        let git_tree = git_commit.tree()?;
-        let orbit_tree_id = convert_git_tree(&git_tree, git_repo)?;
-        
-        // Create Orbit commit
+    let mut walk = git_repo.revwalk()?;
+    walk.push_head()?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::REVERSE)?;
+
+    let head_oid = git_repo.head()?.peel_to_commit()?.id();
+    let mut converted: HashMap<Oid, ObjectId> = HashMap::new();
+    let mut trees: HashMap<Oid, ObjectId> = HashMap::new();
+
+    for oid in walk {
+        let git_commit = git_repo.find_commit(oid?)?;
+        let tree_id = convert_git_tree(&git_commit.tree()?, git_repo, &mut trees)?;
+        let parents = git_commit.parent_ids().filter_map(|p| converted.get(&p).cloned()).collect();
         let author = git_commit.author();
-        let message = git_commit.message().unwrap_or("(no message)");
-        let timestamp = git_commit.time().seconds();
-        
-        // Handle parent commits
-        let mut parents = Vec::new();
-        for i in 0..git_commit.parent_count() {
-            if let Ok(parent_git_commit) = git_commit.parent(i) {
-                let parent_oid = parent_git_commit.id();
-                // If we've already converted this parent, use the converted ID
-                if let Some(converted_parent_id) = converted_commits.get(&parent_oid) {
-                    parents.push(converted_parent_id.clone());
-                }
-                // If not converted yet, we'll handle it in the next iteration
-            }
-        }
-        
         let orbit_commit = Commit {
-            tree: orbit_tree_id,
+            tree: tree_id,
             parents,
-            author: format!("{} <{}>", 
-                author.name().unwrap_or("Unknown"),
-                author.email().unwrap_or("unknown@example.com")
-            ),
-            message: message.to_string(),
-            timestamp,
-            signature: None, // No signature for converted Git commits
+            author: format!("{} <{}>", author.name().unwrap_or("Unknown"), author.email().unwrap_or("unknown@example.com")),
+            message: git_commit.message().unwrap_or("(no message)").to_string(),
+            timestamp: git_commit.time().seconds(),
+            signature: None,
         };
-        
-        // Save Orbit commit
-        let orbit_commit_id = vos::save_object(&serde_json::to_vec(&orbit_commit)?);
-        converted_commits.insert(git_oid, orbit_commit_id.clone());
-        
-        // Update HEAD to point to the latest converted commit
-        update_head_ref(&orbit_commit_id)?;
-        
-        // Add parent commits to processing queue (for now, just handle first parent)
-        if git_commit.parent_count() > 0 {
-            if let Ok(parent) = git_commit.parent(0) {
-                commits_to_process.push(parent);
-            }
-        }
+        let id = vos::save_object(&serde_json::to_vec(&orbit_commit)?);
+        converted.insert(git_commit.id(), id);
     }
-    
-    println!("✅ Converted {} commits to Orbit format", commit_count);
+
+    let head = converted.get(&head_oid).ok_or("HEAD commit was not converted")?;
+    update_head_ref(head)?;
+    println!("✅ Converted {} commits to Orbit format", converted.len());
     Ok(())
 }
 
-/// Converts a Git tree to Orbit directory structure
-fn convert_git_tree(git_tree: &git2::Tree, git_repo: &Repository) -> Result<ObjectId, Box<dyn std::error::Error>> {
+/// Converts a Git tree (recursively) to Orbit Directory objects. Identical
+/// subtrees are converted once.
+fn convert_git_tree(
+    git_tree: &git2::Tree,
+    git_repo: &Repository,
+    cache: &mut HashMap<Oid, ObjectId>,
+) -> Result<ObjectId, Box<dyn std::error::Error>> {
+    if let Some(id) = cache.get(&git_tree.id()) {
+        return Ok(id.clone());
+    }
     let mut entries = Vec::new();
-    
-    git_tree.walk(TreeWalkMode::PreOrder, |root, entry| {
-        if let Some(name) = entry.name() {
-            let _full_path = if root.is_empty() {
-                name.to_string()
-            } else {
-                format!("{}/{}", root, name)
-            };
-            
-            match entry.kind() {
-                Some(ObjectType::Blob) => {
-                    // Convert Git blob to Orbit file
-                    if let Ok(git_blob) = git_repo.find_blob(entry.id()) {
-                        if let Ok(orbit_file_id) = convert_git_blob(&git_blob) {
-                            entries.push(DirectoryEntry {
-                                mode: 0o100644, // Regular file mode
-                                name: name.to_string(),
-                                id: orbit_file_id,
-                            });
-                        }
-                    }
-                }
-                Some(ObjectType::Tree) => {
-                    // For subdirectories, we'd recursively convert them
-                    // For MVP, we'll mark them as directories but not fully implement
-                    entries.push(DirectoryEntry {
-                        mode: 0o040000, // Directory mode
-                        name: name.to_string(),
-                        id: "placeholder_dir_id".to_string(), // TODO: Implement recursive directory conversion
-                    });
-                }
-                _ => {} // Skip other object types
-            }
+    for entry in git_tree.iter() {
+        let Some(name) = entry.name() else { continue };
+        if !vos::is_safe_entry_name(name) {
+            continue;
         }
-        
-        TreeWalkResult::Ok
-    })?;
-    
-    // Create Orbit directory object
-    let orbit_directory = Directory { entries };
-    let directory_id = vos::save_object(&serde_json::to_vec(&orbit_directory)?);
-    
-    Ok(directory_id)
+        match entry.kind() {
+            Some(ObjectType::Blob) => {
+                let blob = git_repo.find_blob(entry.id())?;
+                entries.push(DirectoryEntry { mode: 0o100644, name: name.to_string(), id: convert_git_blob(&blob)? });
+            }
+            Some(ObjectType::Tree) => {
+                let sub = git_repo.find_tree(entry.id())?;
+                entries.push(DirectoryEntry { mode: 0o040000, name: name.to_string(), id: convert_git_tree(&sub, git_repo, cache)? });
+            }
+            _ => {} // submodules and other kinds are not supported
+        }
+    }
+    let id = vos::save_object(&serde_json::to_vec(&Directory { entries })?);
+    cache.insert(git_tree.id(), id.clone());
+    Ok(id)
 }
 
-/// Converts a Git blob to Orbit file with VOS chunking
+/// Converts a Git blob to an Orbit File object (chunked when large).
 fn convert_git_blob(git_blob: &git2::Blob) -> Result<ObjectId, Box<dyn std::error::Error>> {
-    let content = git_blob.content();
-    
-    // For MVP, treat each file as a single chunk (like our current implementation)
-    // In the future, we can implement full FastCDC chunking here
-    let chunk_hash = vos::save_object(content);
-    
-    // Create Orbit file object
-    let orbit_file = File {
-        root_chunk_id: chunk_hash,
-        size: content.len(),
-    };
-    
-    let file_id = vos::save_object(&serde_json::to_vec(&orbit_file)?);
-    Ok(file_id)
+    Ok(vos::save_file_content(git_blob.content()))
 }
 
 /// Updates the HEAD reference to point to the converted commit

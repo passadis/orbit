@@ -1,194 +1,150 @@
-use tokio_rustls::{TlsConnector, rustls::{ClientConfig, RootCertStore}};
-use rustls_pki_types::ServerName;
-use webpki_roots;
-use std::sync::Arc;
+//! Certificate trust for servers with a private or self-signed certificate.
+//!
+//! Every request goes through reqwest with the public web PKI. On top of it
+//! the client trusts certificates pinned with `orb trust` and ORBIT_CA_CERT.
 
-/// TLS client configuration for secure VNP connections
-pub struct ClientTls {
-    connector: TlsConnector,
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use std::sync::{Arc, Mutex};
+
+type R<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// ring explicitly, as on the server: it builds for every release target
+/// without cmake or nasm. rustls 0.23.48 deprecates it only for lacking
+/// post-quantum key exchange.
+#[allow(deprecated)]
+fn provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }
 
-impl ClientTls {
-    /// Create a new TLS client with system root certificates
-    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let mut root_store = RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        
-        let config = ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-            
-        let connector = TlsConnector::from(Arc::new(config));
-        
-        Ok(ClientTls { connector })
+/// Records the server's leaf certificate and accepts it; used only by
+/// `orb trust`, which sends nothing over the connection.
+#[derive(Debug)]
+struct Capture(Arc<Mutex<Option<Vec<u8>>>>);
+
+impl ServerCertVerifier for Capture {
+    fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+        *self.0.lock().unwrap() = Some(end_entity.as_ref().to_vec());
+        Ok(ServerCertVerified::assertion())
     }
-    
-    /// Create a TLS client that accepts self-signed certificates (INSECURE - for testing only)
-    pub fn new_insecure() -> Result<Self, Box<dyn std::error::Error>> {
-        use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-        use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-        use rustls::{DigitallySignedStruct, SignatureScheme};
-        
-        #[derive(Debug)]
-        struct InsecureVerifier;
-        
-        impl ServerCertVerifier for InsecureVerifier {
-            fn verify_server_cert(
-                &self,
-                _end_entity: &CertificateDer<'_>,
-                _intermediates: &[CertificateDer<'_>],
-                _server_name: &ServerName<'_>,
-                _ocsp_response: &[u8],
-                _now: UnixTime,
-            ) -> Result<ServerCertVerified, rustls::Error> {
-                Ok(ServerCertVerified::assertion())
-            }
-            
-            fn verify_tls12_signature(
-                &self,
-                _message: &[u8],
-                _cert: &CertificateDer<'_>,
-                _dss: &DigitallySignedStruct,
-            ) -> Result<HandshakeSignatureValid, rustls::Error> {
-                Ok(HandshakeSignatureValid::assertion())
-            }
-            
-            fn verify_tls13_signature(
-                &self,
-                _message: &[u8],
-                _cert: &CertificateDer<'_>,
-                _dss: &DigitallySignedStruct,
-            ) -> Result<HandshakeSignatureValid, rustls::Error> {
-                Ok(HandshakeSignatureValid::assertion())
-            }
-            
-            fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-                vec![
-                    SignatureScheme::RSA_PKCS1_SHA1,
-                    SignatureScheme::ECDSA_SHA1_Legacy,
-                    SignatureScheme::RSA_PKCS1_SHA256,
-                    SignatureScheme::ECDSA_NISTP256_SHA256,
-                    SignatureScheme::RSA_PKCS1_SHA384,
-                    SignatureScheme::ECDSA_NISTP384_SHA384,
-                    SignatureScheme::RSA_PKCS1_SHA512,
-                    SignatureScheme::ECDSA_NISTP521_SHA512,
-                    SignatureScheme::RSA_PSS_SHA256,
-                    SignatureScheme::RSA_PSS_SHA384,
-                    SignatureScheme::RSA_PSS_SHA512,
-                    SignatureScheme::ED25519,
-                    SignatureScheme::ED448,
-                ]
+    fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+    fn verify_tls13_signature(&self, _: &[u8], _: &CertificateDer<'_>, _: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        provider().signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// Directory of certificates pinned with `orb trust` (one PEM per server).
+pub fn trusted_dir() -> Option<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("ORBIT_CONFIG_DIR") {
+        return Some(std::path::PathBuf::from(d).join("trusted"));
+    }
+    dirs::config_dir().map(|d| d.join("orbit").join("trusted"))
+}
+
+/// PEM bundles to trust in addition to the web PKI: every file pinned with
+/// `orb trust`, then ORBIT_CA_CERT.
+pub fn extra_trusted_pems() -> R<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    if let Some(dir) = trusted_dir() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                if e.path().extension().map_or(false, |x| x == "pem") {
+                    out.push(std::fs::read(e.path())?);
+                }
             }
         }
-        
-        let config = ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(InsecureVerifier))
-            .with_no_client_auth();
-            
-        let connector = TlsConnector::from(Arc::new(config));
-        
-        Ok(ClientTls { connector })
     }
-    
-    /// Connect to a TLS-enabled server
-    pub async fn connect(&self, host: &str, port: u16, server_name: &str) -> Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>, Box<dyn std::error::Error>> {
-        // Create TCP connection
-        let addr = format!("{}:{}", host, port);
-        let stream = tokio::net::TcpStream::connect(&addr).await?;
-        
-        // Perform TLS handshake
-        let domain = ServerName::try_from(server_name.to_string())?;
-        let tls_stream = self.connector.connect(domain, stream).await?;
-        
-        Ok(tls_stream)
+    if let Ok(ca_path) = std::env::var("ORBIT_CA_CERT") {
+        let pem = std::fs::read(&ca_path).map_err(|e| format!("ORBIT_CA_CERT={}: {}", ca_path, e))?;
+        if CertificateDer::pem_slice_iter(&pem).next().is_none() {
+            return Err(format!("ORBIT_CA_CERT={} contains no PEM certificates", ca_path).into());
+        }
+        out.push(pem);
     }
+    Ok(out)
 }
 
-/// Detect if a URL requires TLS
-pub fn requires_tls(url: &str) -> bool {
-    url.starts_with("https://") || 
-    url.starts_with("orbits://") ||  // Secure Orbit protocol
-    url.contains(":443") ||          // Standard HTTPS port
-    url.contains(":8443")           // Standard secure alternate port
+/// "AB:CD:..." SHA-256 fingerprint, the format `openssl x509 -fingerprint -sha256` prints.
+pub fn fingerprint(der: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(der).iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(":")
 }
 
-/// Parse Orbit URL and extract connection details
-pub struct OrbitUrl {
-    pub host: String,
-    pub port: u16,
-    pub use_tls: bool,
-    pub server_name: String,
-    pub repository: Option<String>,
+fn normalize_fp(s: &str) -> String {
+    s.trim_start_matches("SHA256:").chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_ascii_uppercase()
 }
 
-impl OrbitUrl {
-    pub fn parse(url: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let use_tls = requires_tls(url);
-        
-        // Remove protocol prefixes
-        let clean_url = url
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .trim_start_matches("orbits://")  // Secure Orbit
-            .trim_start_matches("orbit://");   // Plain Orbit
-        
-        // Parse host and port (handle repository paths like host:port/repo/path)
-        let (host, port) = if let Some(colon_pos) = clean_url.find(':') {
-            let host = clean_url[..colon_pos].to_string();
-            let remainder = &clean_url[colon_pos + 1..];
-            
-            // Find the port (everything before the first slash or end of string)
-            let port_str = if let Some(slash_pos) = remainder.find('/') {
-                &remainder[..slash_pos]
-            } else {
-                remainder
-            };
-            
-            let port = port_str.parse::<u16>()?;
-            (host, port)
-        } else {
-            // Default ports
-            let host = if let Some(slash_pos) = clean_url.find('/') {
-                clean_url[..slash_pos].to_string()
-            } else {
-                clean_url.to_string()
-            };
-            let port = if use_tls { 443 } else { 8080 };
-            (host, port)
-        };
-        
-        let server_name = host.clone();
-        
-        // Extract repository path if present
-        let repository = if let Some(slash_pos) = clean_url.find('/') {
-            // Find the part after host:port/
-            let after_host_port = if clean_url.contains(':') {
-                if let Some(port_start) = clean_url.find(':') {
-                    let after_port = &clean_url[port_start + 1..];
-                    if let Some(repo_start) = after_port.find('/') {
-                        Some(after_port[repo_start + 1..].to_string())
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                // No port, repository starts after first slash
-                Some(clean_url[slash_pos + 1..].to_string())
-            };
-            after_host_port
-        } else {
-            None
-        };
-        
-        Ok(OrbitUrl {
-            host,
-            port,
-            use_tls,
-            server_name,
-            repository,
-        })
+fn pem_encode(der: &[u8]) -> String {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in b64.as_bytes().chunks(64) {
+        pem.push_str(std::str::from_utf8(line).unwrap());
+        pem.push('\n');
     }
+    pem.push_str("-----END CERTIFICATE-----\n");
+    pem
+}
+
+/// Fetch the leaf certificate a TLS server presents, without sending anything.
+pub async fn peek_certificate(host: &str, port: u16) -> R<Vec<u8>> {
+    let slot = Arc::new(Mutex::new(None));
+    let config = ClientConfig::builder_with_provider(Arc::new(provider())).with_safe_default_protocol_versions()?.dangerous().with_custom_certificate_verifier(Arc::new(Capture(slot.clone()))).with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+    let tcp = tokio::time::timeout(std::time::Duration::from_secs(15), tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))).await??;
+    let name = ServerName::try_from(host.trim_matches(['[', ']']).to_string())?;
+    let mut stream = connector.connect(name, tcp).await?;
+    let _ = tokio::io::AsyncWriteExt::shutdown(&mut stream).await;
+    let der = slot.lock().unwrap().take().ok_or("server presented no certificate")?;
+    Ok(der)
+}
+
+/// Save a certificate as trusted for `host:port`.
+pub fn pin(host: &str, port: u16, der: &[u8]) -> R<std::path::PathBuf> {
+    let dir = trusted_dir().ok_or("no user config directory")?;
+    std::fs::create_dir_all(&dir)?;
+    let safe_host: String = host.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    let path = dir.join(format!("{}_{}.pem", safe_host, port));
+    std::fs::write(&path, pem_encode(der))?;
+    Ok(path)
+}
+
+/// `orb trust <url>`: trust-on-first-use for a server with a self-signed
+/// certificate. Shows the certificate's SHA-256 fingerprint and pins it once
+/// the user confirms it matches the one the server printed (or `--fingerprint`
+/// matches).
+pub async fn trust(url: &str, expected: Option<&str>, yes: bool) -> R<()> {
+    let u = crate::remote::RepoUrl::parse(url)?;
+    if !u.origin.starts_with("https://") {
+        return Err("only https:// servers have certificates to trust".into());
+    }
+    let der = peek_certificate(&u.host, u.port).await?;
+    let fp = fingerprint(&der);
+    println!("🔐 {}:{} presented a certificate with SHA-256 fingerprint:", u.host, u.port);
+    println!("   {}", fp);
+    match expected {
+        Some(want) if normalize_fp(want) == normalize_fp(&fp) => println!("✅ Matches the expected fingerprint"),
+        Some(_) => return Err("fingerprint does NOT match the expected value; not trusting this server".into()),
+        None if yes => {}
+        None => {
+            println!("   Compare it with the fingerprint in the server's startup log (orb server status).");
+            print!("Trust this certificate for {}? [y/N] ", u.host);
+            std::io::Write::flush(&mut std::io::stdout())?;
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if !matches!(answer.trim(), "y" | "Y" | "yes") {
+                return Err("not trusted".into());
+            }
+        }
+    }
+    let path = pin(&u.host, u.port, &der)?;
+    println!("📌 Pinned to {}", path.display());
+    Ok(())
 }

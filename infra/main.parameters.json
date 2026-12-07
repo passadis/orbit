@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": { "value": "${AZURE_ENV_NAME}" },
+    "location": { "value": "${AZURE_LOCATION}" },
+    "adminEmail": { "value": "${ORBIT_ADMIN_EMAIL}" },
+    "bootstrapInvite": { "value": "${ORBIT_BOOTSTRAP_INVITE}" },
+    "serverImageName": { "value": "${SERVICE_SERVER_IMAGE_NAME=}" },
+    "oidcIssuer": { "value": "${ORBIT_OIDC_ISSUER=}" },
+    "oidcClientId": { "value": "${ORBIT_OIDC_CLIENT_ID=}" }
+  }
+}

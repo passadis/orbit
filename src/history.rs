@@ -142,12 +142,14 @@ fn load_file_object(file_id: &ObjectId) -> Result<File, Box<dyn std::error::Erro
 
 /// Reassembles file content from its chunks (simplified for MVP)
 fn reassemble_file_content(file_object: &File) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    // For MVP v0.2, we'll use a simplified approach
-    // In the current implementation, the root_chunk_id represents the entire file
-    // In a full implementation, this would traverse the Merkle tree of chunks
-    
-    let chunk_data = load_object_data(&file_object.root_chunk_id)?;
-    Ok(chunk_data)
+    Ok(crate::vos::read_file_content(file_object)?)
+}
+
+/// path -> File id for every file in a tree.
+pub fn tree_file_map(tree_id: &str) -> Result<std::collections::BTreeMap<String, ObjectId>, Box<dyn std::error::Error>> {
+    let mut map = std::collections::HashMap::new();
+    build_file_map(&load_directory_object(&tree_id.to_string())?, "", &mut map)?;
+    Ok(map.into_iter().collect())
 }
 
 /// Builds a map of all files in a directory tree
@@ -157,12 +159,15 @@ fn build_file_map(
     file_map: &mut std::collections::HashMap<String, ObjectId>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for entry in &directory.entries {
+        if !crate::vos::is_safe_entry_name(&entry.name) {
+            return Err(format!("refusing unsafe path in tree: {:?}", entry.name).into());
+        }
         let entry_path = if current_path.is_empty() {
             entry.name.clone()
         } else {
             format!("{}/{}", current_path, entry.name)
         };
-        
+
         if entry.mode == 0o040000 {
             // It's a directory, recurse into it
             let sub_directory = load_directory_object(&entry.id)?;
@@ -203,21 +208,22 @@ fn load_directory_object(dir_id: &ObjectId) -> Result<Directory, Box<dyn std::er
 }
 
 fn load_object_data(object_id: &ObjectId) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let (prefix, suffix) = object_id.split_at(2);
-    let object_path = Path::new(".orb")
-        .join("objects")
-        .join(prefix)
-        .join(suffix);
-    
-    let data = fs::read(object_path)?;
-    Ok(data)
+    Ok(crate::vos::load_object(object_id)?)
 }
 
+/// UTC "YYYY-MM-DD HH:MM:SS" without pulling in a date crate.
 fn format_timestamp(timestamp: i64) -> String {
-    use std::time::{UNIX_EPOCH, Duration};
-    
-    let system_time = UNIX_EPOCH + Duration::from_secs(timestamp as u64);
-    
-    // Simple formatting for MVP (in production, use chrono crate)
-    format!("{:?}", system_time)
+    let days = timestamp.div_euclid(86_400);
+    let secs = timestamp.rem_euclid(86_400);
+    // Civil-from-days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC", y, m, d, secs / 3600, secs % 3600 / 60, secs % 60)
 }
