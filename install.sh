@@ -1,8 +1,8 @@
 #!/bin/sh
 # Orbit installer: installs `orb` (CLI) and `orb-server` (on-demand server).
 #
-#   curl -fsSL https://orbit.sh | sh
-#   curl -fsSL https://orbit.sh | sh -s -- --version v0.6.0 --no-ai
+#   curl -fsSL https://get.orbitvcs.com | sh
+#   curl -fsSL https://get.orbitvcs.com | sh -s -- --version v0.7.0 --no-ai
 #
 # Environment overrides:
 #   ORBIT_VERSION       tag to install (default: latest release)
@@ -64,7 +64,7 @@ case "$os" in
     Linux)  os_part="unknown-linux-musl" ;;
     Darwin) os_part="apple-darwin" ;;
     MINGW*|MSYS*|CYGWIN*)
-        err "on Windows run: irm https://orbit.sh/install.ps1 | iex" ;;
+        err "on Windows run: irm https://get.orbitvcs.com/install.ps1 | iex" ;;
     *) err "unsupported OS: $os" ;;
 esac
 case "$arch" in

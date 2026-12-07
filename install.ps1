@@ -1,6 +1,6 @@
 # Orbit installer for Windows: installs orb.exe and orb-server.exe.
 #
-#   irm https://orbit.sh/install.ps1 | iex
+#   irm https://get.orbitvcs.com/install.ps1 | iex
 #
 # Environment overrides: ORBIT_VERSION (default latest), ORBIT_INSTALL_DIR
 # (default %LOCALAPPDATA%\Programs\orbit), ORBIT_REPO, ORBIT_NO_PROMPT=1.

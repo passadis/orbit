@@ -2,7 +2,7 @@
 # Before provisioning: pick the first admin and generate their one-time
 # bootstrap invite. Both live in the azd environment (.azure/<env>/.env, not
 # committed); the invite also goes to Key Vault, where the container reads it.
-# The invite is single use and expires 72 h after the server first starts.
+# The invite is single use and expires 7 days after the server first starts.
 set -eu
 
 if [ -z "$(azd env get-value ORBIT_ADMIN_EMAIL 2>/dev/null || true)" ]; then

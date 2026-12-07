@@ -43,10 +43,7 @@ pub fn fetch_git_repository(url: &str, target_dir: Option<&str>) -> Result<(), B
     
     println!("");
     println!("🎉 Git repository successfully converted to Orbit!");
-    println!("📈 Your repository now has:");
-    println!("   • Post-quantum SHA3-256 security");
-    println!("   • Content-defined chunking with deduplication");
-    println!("   • 40% faster status checks with VOS Index");
+    println!("   Its .git folder was removed: this copy is now an Orbit repository (import is one-way).");
     println!("");
     println!("💡 Try these commands:");
     println!("   cd {}", target);
