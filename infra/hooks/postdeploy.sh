@@ -34,7 +34,7 @@ if [ "$enrolled" = yes ]; then
 else
     echo "Enroll as $admin (single use, valid 7 days):"
     echo "    orb login $url --invite \$(azd env get-value ORBIT_BOOTSTRAP_INVITE)"
-    echo "Install orb first if needed:  curl -fsSL https://raw.githubusercontent.com/passadis/orbit/main/install.sh | sh"
+    echo "Install orb first if needed:  curl -fsSL https://get.orbitvcs.com | sh"
 fi
 cat <<EOF
 

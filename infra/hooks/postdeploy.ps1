@@ -33,7 +33,7 @@ if ($enrolled) { Write-Host "This machine is enrolled as $admin." }
 else {
     Write-Host "Enroll as $admin (single use, valid 7 days):"
     Write-Host "    orb login $url --invite (azd env get-value ORBIT_BOOTSTRAP_INVITE)"
-    Write-Host "Install orb first if needed:  irm https://raw.githubusercontent.com/passadis/orbit/main/install.ps1 | iex"
+    Write-Host "Install orb first if needed:  irm https://get.orbitvcs.com/install.ps1 | iex"
 }
 $ns = ($admin -split '@')[0].ToLowerInvariant()
 Write-Host @"
