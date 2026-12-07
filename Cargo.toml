@@ -25,10 +25,9 @@ sha2 = "0.10"   # certificate fingerprints (`orb trust`)
 # for https) so release binaries are fully static and need no system library.
 git2 = { version = "0.20", default-features = false, features = ["https", "vendored-libgit2", "vendored-openssl"] }
 tokio = { version = "1", features = ["full"] }
-tokio-rustls = "0.25"
-rustls = "0.22"
-rustls-pemfile = "2.0"
-rustls-pki-types = "1.0"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = { version = "1.12", features = ["std"] }   # PEM parsing (rustls-pemfile is unmaintained)
 # HTTPS API client and AI providers. rustls keeps release binaries OpenSSL-free.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 dirs = "5.0"

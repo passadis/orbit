@@ -2,21 +2,33 @@
 //! (Azure Container Apps, a load balancer) the server runs plain HTTP, and
 //! request signatures keep the hop safe from tampering and replay.
 
-use rustls::{pki_types::CertificateDer, ServerConfig};
-use std::fs::File;
-use std::io::BufReader;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::ServerConfig;
 use std::sync::Arc;
 use tokio_rustls::TlsAcceptor;
 
 pub fn acceptor(cert_path: &str, key_path: &str) -> Result<TlsAcceptor, Box<dyn std::error::Error>> {
-    let certs: Vec<CertificateDer> = rustls_pemfile::certs(&mut BufReader::new(File::open(cert_path)?)).collect::<Result<_, _>>()?;
+    let certs: Vec<CertificateDer> = CertificateDer::pem_file_iter(cert_path)?.collect::<Result<_, _>>()?;
     if certs.is_empty() {
         return Err("no certificates found in cert file".into());
     }
-    let key = rustls_pemfile::private_key(&mut BufReader::new(File::open(key_path)?))?.ok_or("no private key found in key file")?;
-    let mut config = ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key)?;
+    let key = PrivateKeyDer::from_pem_file(key_path).map_err(|e| format!("no usable private key in {}: {}", key_path, e))?;
+    let mut config = ServerConfig::builder_with_provider(Arc::new(provider()))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
+/// ring explicitly: no dependence on which crypto backends other crates
+/// enable, and it builds for every release target without cmake or nasm.
+/// rustls 0.23.48 deprecates it only because it lacks post-quantum key
+/// exchange; switch to aws-lc-rs when the release targets allow it.
+#[allow(deprecated)]
+fn provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }
 
 /// Generate a self-signed certificate for localhost and `domain` unless both
@@ -49,6 +61,6 @@ pub fn ensure_self_signed(cert_path: &str, key_path: &str, domain: &str) -> Resu
 pub fn fingerprint(cert_path: &str) -> Option<String> {
     use sha2::{Digest, Sha256};
     let pem = std::fs::read(cert_path).ok()?;
-    let der = rustls_pemfile::certs(&mut pem.as_slice()).next()?.ok()?;
+    let der = CertificateDer::pem_slice_iter(&pem).next()?.ok()?;
     Some(Sha256::digest(der.as_ref()).iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(":"))
 }

@@ -5,11 +5,20 @@
 //! `--insecure` disables verification and says so on stderr.
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use std::sync::{Arc, Mutex};
 
 type R<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// ring explicitly, as on the server: it builds for every release target
+/// without cmake or nasm. rustls 0.23.48 deprecates it only for lacking
+/// post-quantum key exchange.
+#[allow(deprecated)]
+fn provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
 
 /// Records the server's leaf certificate and accepts it; used only by
 /// `orb trust`, which sends nothing over the connection.
@@ -28,7 +37,7 @@ impl ServerCertVerifier for Capture {
         Ok(HandshakeSignatureValid::assertion())
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::ring::default_provider().signature_verification_algorithms.supported_schemes()
+        provider().signature_verification_algorithms.supported_schemes()
     }
 }
 
@@ -55,7 +64,7 @@ pub fn extra_trusted_pems() -> R<Vec<Vec<u8>>> {
     }
     if let Ok(ca_path) = std::env::var("ORBIT_CA_CERT") {
         let pem = std::fs::read(&ca_path).map_err(|e| format!("ORBIT_CA_CERT={}: {}", ca_path, e))?;
-        if rustls_pemfile::certs(&mut pem.as_slice()).next().is_none() {
+        if CertificateDer::pem_slice_iter(&pem).next().is_none() {
             return Err(format!("ORBIT_CA_CERT={} contains no PEM certificates", ca_path).into());
         }
         out.push(pem);
@@ -88,7 +97,7 @@ fn pem_encode(der: &[u8]) -> String {
 /// Fetch the leaf certificate a TLS server presents, without sending anything.
 pub async fn peek_certificate(host: &str, port: u16) -> R<Vec<u8>> {
     let slot = Arc::new(Mutex::new(None));
-    let config = ClientConfig::builder().dangerous().with_custom_certificate_verifier(Arc::new(Capture(slot.clone()))).with_no_client_auth();
+    let config = ClientConfig::builder_with_provider(Arc::new(provider())).with_safe_default_protocol_versions()?.dangerous().with_custom_certificate_verifier(Arc::new(Capture(slot.clone()))).with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
     let tcp = tokio::time::timeout(std::time::Duration::from_secs(15), tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))).await??;
     let name = ServerName::try_from(host.trim_matches(['[', ']']).to_string())?;

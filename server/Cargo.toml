@@ -26,14 +26,14 @@ hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["fs", "set-header", "limit", "trace"] }
-tokio-rustls = "0.25"
-rustls = "0.22"
-rustls-pemfile = "2.0"
-# ring backend (already pulled in by rustls) keeps cross/musl builds free of cmake/aws-lc.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pki-types = { version = "1.12", features = ["std"] }   # PEM parsing (rustls-pemfile is unmaintained)
+# ring backend (as for rustls) keeps cross/musl builds free of cmake/aws-lc.
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
 # OIDC sign-in and workload identity federation (JWT validation against the issuer's JWKS).
 jsonwebtoken = "9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [dev-dependencies]
-ed25519-dalek = "2"
+ed25519-dalek = "3"

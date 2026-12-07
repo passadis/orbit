@@ -174,7 +174,10 @@ fn print_connect_help(p: &Paths) {
 }
 
 fn first_cert_der(pem: &[u8]) -> Result<Vec<u8>, String> {
-    rustls_pemfile::certs(&mut &pem[..]).next().ok_or("no certificate")?.map(|c| c.as_ref().to_vec()).map_err(|e| e.to_string())
+    {
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
+    CertificateDer::pem_slice_iter(pem).next().ok_or("no certificate")?.map(|c| c.as_ref().to_vec()).map_err(|e| e.to_string())
+    }
 }
 
 pub async fn run(cmd: ServerCmd) -> R<()> {
