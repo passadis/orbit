@@ -50,8 +50,13 @@ jobs:
           TAG: '${{ inputs.tag }}'
           ONLY_IF_LATEST: '${{ inputs.only_if_latest }}'
         run: |
-          latest="$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)"   # pre-releases are never latest
+          # Pre-releases are never "latest"; before the first final release there is none.
+          latest="$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || true)"
           tag="${TAG:-$latest}"
+          if [ -z "$tag" ]; then
+            echo "::error::No final release yet; pass a tag: gh workflow run site.yml -f tag=vX.Y.Z-rc.N"
+            exit 1
+          fi
           deploy=true
           if [ "$ONLY_IF_LATEST" = "true" ] && [ "$tag" != "$latest" ]; then
             echo "::notice::$tag is no longer the latest release ($latest); not deploying it."
