@@ -178,11 +178,14 @@ jobs:
           orb server stop
 
   # Final releases only, after the smoke test passed: refresh the installer
-  # site (get.orbitvcs.com) with this release's install.sh / install.ps1.
+  # site (get.orbitvcs.com) with this release's install.sh / install.ps1;
+  # skipped if a newer release became latest while this one was testing.
   site:
     needs: smoke
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     uses: ./.github/workflows/site.yml
+    with:
+      tag: ${{ github.ref_name }}   # exactly the release the smoke test passed
     permissions:
       contents: read
       pages: write
