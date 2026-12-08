@@ -32,7 +32,7 @@ rustls-pki-types = { version = "1.12", features = ["std"] }   # PEM parsing (rus
 # ring backend (as for rustls) keeps cross/musl builds free of cmake/aws-lc.
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
 # OIDC sign-in and workload identity federation (JWT validation against the issuer's JWKS).
-jsonwebtoken = "9"
+jsonwebtoken = "12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [dev-dependencies]
