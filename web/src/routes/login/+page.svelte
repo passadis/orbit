@@ -2,9 +2,9 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { KeyRound, Monitor } from 'lucide-svelte';
-  import { auth } from '$lib/stores/auth';
-  import { ed25519Supported, serverOrigin } from '$lib/api/client';
-  import orbitLogo from '$lib/assets/orbit-logo.png';
+  import { auth } from '#lib/stores/auth.ts';
+  import { ed25519Supported, serverOrigin } from '#lib/api/client.ts';
+  import orbitLogo from '#lib/assets/orbit-logo.png';
 
   let invite = $state('');
   let device = $state('');

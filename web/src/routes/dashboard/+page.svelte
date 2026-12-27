@@ -2,9 +2,9 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { LogOut, Shield, FolderGit2, Copy, RefreshCw } from 'lucide-svelte';
-  import { auth } from '$lib/stores/auth';
-  import { orbit, shortId, serverOrigin, type RepoInfo } from '$lib/api/client';
-  import orbitLogo from '$lib/assets/orbit-logo.png';
+  import { auth } from '#lib/stores/auth.ts';
+  import { orbit, shortId, serverOrigin, type RepoInfo } from '#lib/api/client.ts';
+  import orbitLogo from '#lib/assets/orbit-logo.png';
 
   let repos = $state<RepoInfo[]>([]);
   let error = $state('');
@@ -37,7 +37,7 @@
 </script>
 
 {#if $auth.me}
-  {@const me = $auth.me}
+  {const me = $derived($auth.me)}
   <div class="min-h-screen bg-gray-50">
     <header class="bg-white border-b">
       <div class="max-w-6xl mx-auto px-4 py-3 flex items-center gap-4">
@@ -79,7 +79,7 @@
         {/if}
         <ul class="divide-y">
           {#each repos as r (r.name)}
-            {@const cmd = `orb clone ${serverOrigin()}/${r.name}`}
+            {const cmd = $derived(`orb clone ${serverOrigin()}/${r.name}`)}
             <li class="px-6 py-4 flex items-center gap-4">
               <FolderGit2 class="h-5 w-5 text-blue-500" />
               <div>

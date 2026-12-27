@@ -6,7 +6,7 @@
 // IndexedDB: page scripts can ask the browser to sign with it, but nothing
 // (not even an XSS payload) can read the key bytes out and use them elsewhere.
 
-import { browser } from '$app/environment';
+import { browser } from '$app/env';
 
 // ---------- API types (mirror orbit_core::api) ----------
 

@@ -2,8 +2,8 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { ArrowLeft, UserPlus, Trash2, KeyRound, Mail, Plus, RefreshCw } from 'lucide-svelte';
-  import { auth } from '$lib/stores/auth';
-  import { orbit, shortId, serverOrigin, type UserView, type RepoInfo, type TrustRule, type InviteResponse, type Permissions } from '$lib/api/client';
+  import { auth } from '#lib/stores/auth.ts';
+  import { orbit, shortId, serverOrigin, type UserView, type RepoInfo, type TrustRule, type InviteResponse, type Permissions } from '#lib/api/client.ts';
 
   let tab = $state<'users' | 'repos' | 'trust'>('users');
   let users = $state<UserView[]>([]);
