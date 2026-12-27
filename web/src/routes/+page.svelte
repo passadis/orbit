@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
-  import { auth } from '$lib/stores/auth';
-  import orbitLogo from '$lib/assets/orbit-logo.png';
+  import { auth } from '#lib/stores/auth.ts';
+  import orbitLogo from '#lib/assets/orbit-logo.png';
 
   onMount(async () => {
     goto((await auth.refresh()) ? '/dashboard' : '/login', { replaceState: true });
