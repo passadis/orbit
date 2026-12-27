@@ -11,7 +11,11 @@
 # - All state lives in /data (users.json with public keys only, repositories).
 # - Distroless runtime: no shell, no package manager, non-root uid 65532.
 
-FROM node:22-alpine AS web
+# The web UI is static files, the same for every platform: build it once on the
+# runner's own architecture instead of under arm64 emulation.
+# BuildKit sets BUILDPLATFORM; the default covers builders that do not (ACR is amd64).
+ARG BUILDPLATFORM=linux/amd64
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
