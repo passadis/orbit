@@ -24,6 +24,30 @@ jobs:
         if: runner.os != 'Windows'
         run: sh -n install.sh && sh -n infra/hooks/preprovision.sh && sh -n infra/hooks/postdeploy.sh
 
+  # main's installers are live at raw.githubusercontent.com/.../main/install.sh:
+  # check they still install the latest release, not only that they parse.
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      ORBIT_NO_PROMPT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh
+        if: runner.os != 'Windows'
+        env: { ORBIT_INSTALL_DIR: '${{ runner.temp }}/orbit-bin' }
+        run: sh install.sh && "$ORBIT_INSTALL_DIR/orb" --version
+      - name: install.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env: { ORBIT_INSTALL_DIR: '${{ runner.temp }}\orbit-bin' }
+        run: |
+          ./install.ps1
+          & "$env:ORBIT_INSTALL_DIR\orb.exe" --version
+
   web:
     runs-on: ubuntu-latest
     steps:

@@ -60,6 +60,8 @@ What the installer does:
 | A specific version (also how to install a pre-release such as `v0.7.0-rc.3`) | `curl -fsSL https://get.orbitvcs.com \| sh -s -- --version v0.7.0` | `$env:ORBIT_VERSION="v0.7.0"; irm https://get.orbitvcs.com/install.ps1 \| iex` |
 | Another install folder | `… \| sh -s -- --dir /opt/orbit/bin` | `$env:ORBIT_INSTALL_DIR="C:\tools\orbit"` before the command |
 | No questions (CI) | `… \| sh -s -- --no-ai` or `ORBIT_NO_PROMPT=1` | `$env:ORBIT_NO_PROMPT="1"` before the command |
+| Without the `get.orbitvcs.com` domain (same installer: the latest release's own copy) | `curl -fsSL https://github.com/passadis/orbit/releases/latest/download/install.sh \| sh` | `irm https://github.com/passadis/orbit/releases/latest/download/install.ps1 \| iex` |
+| Binaries from a fork's releases | `ORBIT_REPO=you/orbit` (a fork's own release installers default to the fork) | `$env:ORBIT_REPO="you/orbit"` before the command |
 
 - **Upgrade:** run the install command again.
 - **Uninstall:** delete `orb` and `orb-server` from the install folder (and
@@ -116,10 +118,22 @@ You need:
 No local Docker is needed: the image is built in Azure.
 
 ```bash
-azd init -t passadis/orbit        # downloads the template into the current folder
 azd auth login
 az login
-azd up                            # asks for an environment name, subscription and region
+orb server deploy azure --path orbit-azure
+```
+
+`orb server deploy azure` clones this repository **at the release that matches
+your `orb`** (for example `v0.7.1`) into `orbit-azure`, then runs `azd up` there.
+`azd up` asks for an environment name, subscription and region. To pick another
+version, add `--ref v0.7.0`; for the newest, unreleased code, `--ref main`.
+
+Without `orb`'s help, do the same yourself. Name a release: a bare
+`azd init -t passadis/orbit` takes `main`.
+
+```bash
+git clone --branch v0.7.1 https://github.com/passadis/orbit orbit-azure
+cd orbit-azure && azd up
 ```
 
 `azd up` takes about 5–10 minutes the first time. When it finishes, it:
@@ -145,8 +159,9 @@ What you get (all in your own subscription):
 - **Log Analytics** for logs.
 
 It costs money while it runs. `azd down --purge` removes all of it, including
-the repositories. Update to a newer Orbit later with `git pull` (or a new
-`azd init`) and then `azd deploy`.
+the repositories. To update to a newer Orbit later, in `orbit-azure`:
+`git fetch --tags && git checkout v0.7.2 && azd deploy` (use the new
+release's tag). Your repositories and the `.azure` environment stay.
 
 Optional settings, before `azd up`:
 - **SSO:** `azd env set ORBIT_OIDC_ISSUER <issuer-url>` and
@@ -253,7 +268,7 @@ no export back to Git. Your original Git remote isn't touched.
 | `orb mcp` | MCP server on stdio (read-only tools) |
 | `orb server start [--admin email] [--public] [--port N]` | Run `orb-server` on this machine (background) |
 | `orb server stop\|status\|logs` | Manage the local server |
-| `orb server deploy azure` | Run `azd up` in a folder that has the template |
+| `orb server deploy azure [--path dir] [--ref vX.Y.Z]` | Run `azd up`; an empty or new folder first gets the template at this `orb`'s release |
 
 Every command exits non-zero on failure, so scripts and CI can rely on it.
 `orb <command> --help` shows all options.
@@ -284,8 +299,8 @@ all state in one directory (`orb server status` shows it; override with
 `ORBIT_SERVER_HOME`). It listens on localhost only unless you pass `--public`.
 
 ### On Azure (`azd`)
-See [section 3](#3-a-team-server-on-azure). `orb server deploy azure` runs the
-same `azd up` from a folder that contains the template.
+See [section 3](#3-a-team-server-on-azure). `orb server deploy azure` gets the
+template at the release matching your `orb` and runs `azd up`.
 
 ### With Docker anywhere
 
