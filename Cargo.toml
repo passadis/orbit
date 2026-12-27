@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "orbit"
-version = "0.7.0"
+version = "0.7.1"
 authors = ["Konstantinos Passadis"]
 description = "Orbit: content-addressed version control with signed HTTPS sync, an on-demand server and AI integration"
 edition = "2021"
