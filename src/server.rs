@@ -2,7 +2,8 @@
 //!
 //!   orb server start [--port 8443] [--public] [--foreground]
 //!   orb server status | stop | logs
-//!   orb server deploy azure [--path .]       -> azd up (azure.yaml at the repo root)
+//!   orb server deploy azure [--path .] [--ref vX.Y.Z]
+//!       -> azd up; an empty/new path first gets the repo cloned at this orb's release tag
 //!
 //! The first start makes you the server's administrator: it arms a one-time
 //! bootstrap invite, pins the server's self-signed certificate, and enrolls
@@ -42,12 +43,18 @@ pub enum ServerCmd {
     /// Print the last lines of the server log
     Logs,
     /// Deploy a server to Azure Container Apps with azd (Bicep)
+    ///
+    /// In an empty or new directory, first clones the Orbit repository at this
+    /// orb's own release tag, so the server matches the CLI.
     Deploy {
         #[arg(value_parser = ["azure"])]
         target: String,
-        /// Directory containing azure.yaml (a checkout of the Orbit repository)
+        /// Directory with the template (a checkout of the Orbit repository), or an empty/new one to clone it into
         #[arg(long, default_value = ".")]
         path: PathBuf,
+        /// Tag or branch to clone when the directory has no template (default: this orb's release, e.g. v0.7.1)
+        #[arg(long = "ref", value_name = "REF")]
+        git_ref: Option<String>,
     },
 }
 
@@ -202,7 +209,7 @@ pub async fn run(cmd: ServerCmd) -> R<()> {
             }
             Ok(())
         }
-        ServerCmd::Deploy { target: _, path } => deploy_azure(&path),
+        ServerCmd::Deploy { target: _, path, git_ref } => deploy_azure(&path, git_ref),
     }
 }
 
@@ -336,18 +343,79 @@ fn stop(p: &Paths) -> R<()> {
     Ok(())
 }
 
-fn deploy_azure(path: &Path) -> R<()> {
-    if !path.join("azure.yaml").is_file() {
+/// The GitHub repository holding the azd template: `ORBIT_REPO` (as for the
+/// installers, so a fork can point at itself), else upstream.
+fn template_repo() -> String {
+    std::env::var("ORBIT_REPO").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| AZD_TEMPLATE.to_string())
+}
+
+/// This orb's release tag: the template version that matches it.
+fn release_tag() -> String {
+    format!("v{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The version in azure.yaml's `template: orbit@X.Y.Z`, if present.
+fn template_version(azure_yaml: &str) -> Option<String> {
+    azure_yaml.lines().find_map(|l| l.trim().strip_prefix("template: orbit@").map(|v| v.trim().to_string()))
+}
+
+fn is_empty_dir(path: &Path) -> R<bool> {
+    if !path.exists() {
+        return Ok(true);
+    }
+    Ok(path.is_dir() && path.read_dir()?.next().is_none())
+}
+
+/// Clone the template at `git_ref` into `path` (new or empty). A git clone, not
+/// `azd init`, so a later upgrade is `git checkout <new tag>` in place.
+fn fetch_template(path: &Path, git_ref: &str) -> R<()> {
+    let repo = template_repo();
+    let url = format!("https://github.com/{}.git", repo);
+    println!("📦 Getting the Orbit {} template from {} into {}", git_ref, repo, path.display());
+    let status = Command::new("git")
+        .args(["-c", "advice.detachedHead=false", "clone", "--quiet", "--branch", git_ref, &url])
+        .arg(path)
+        .status()
+        .map_err(|_| "git is not installed (needed to get the template): https://git-scm.com/downloads")?;
+    if !status.success() {
         return Err(format!(
-            "no azure.yaml in {}. Get the template first:\n   azd init -t {}\nthen run `orb server deploy azure` (or `azd up`) in that directory.",
-            path.display(),
-            AZD_TEMPLATE
+            "could not clone {} at {}. If that isn't a published release, choose one with --ref (e.g. --ref v0.7.0, or --ref main for the newest code).",
+            repo, git_ref
         )
         .into());
     }
+    Ok(())
+}
+
+fn deploy_azure(path: &Path, git_ref: Option<String>) -> R<()> {
     let azd = if cfg!(windows) { "azd.exe" } else { "azd" };
     if Command::new(azd).arg("version").stdout(Stdio::null()).status().is_err() {
         return Err("Azure Developer CLI (azd) is not installed: https://aka.ms/azd-install".into());
+    }
+    let ours = env!("CARGO_PKG_VERSION");
+    match std::fs::read_to_string(path.join("azure.yaml")) {
+        Err(_) if is_empty_dir(path)? => fetch_template(path, &git_ref.unwrap_or_else(release_tag))?,
+        Err(_) => {
+            return Err(format!(
+                "no azure.yaml in {} and it isn't empty. Deploy from a new folder:\n   orb server deploy azure --path orbit-azure\nor run this in a checkout of {}.",
+                path.display(),
+                template_repo()
+            )
+            .into())
+        }
+        Ok(yaml) => {
+            if let Some(theirs) = template_version(&yaml).filter(|v| v != ours) {
+                println!(
+                    "⚠️  {} holds the Orbit {} template, but this orb is {}: azd deploys {}'s server.\n   To deploy {} instead, run in that folder: git fetch --tags && git checkout v{}",
+                    path.display(),
+                    theirs,
+                    ours,
+                    theirs,
+                    ours,
+                    ours
+                );
+            }
+        }
     }
     println!("☁️  Running `azd up` in {} (provisions Container Apps + Azure Files + Key Vault, builds and deploys)", path.display());
     let status = Command::new(azd).arg("up").current_dir(path).status()?;
@@ -355,4 +423,21 @@ fn deploy_azure(path: &Path) -> R<()> {
         return Err("azd up failed".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_template_version() {
+        let yaml = "name: orbit\nmetadata:\n  template: orbit@0.7.1\nservices:\n";
+        assert_eq!(template_version(yaml).as_deref(), Some("0.7.1"));
+        assert_eq!(template_version("name: orbit\n"), None);
+    }
+
+    #[test]
+    fn release_tag_is_the_crate_version() {
+        assert_eq!(release_tag(), format!("v{}", env!("CARGO_PKG_VERSION")));
+    }
 }

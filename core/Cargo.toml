@@ -1,6 +1,6 @@
 [package]
 name = "orbit-core"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "Orbit object model, transfer packs, HTTP request signing and API types shared by orb and orb-server"
 license = "MIT"
