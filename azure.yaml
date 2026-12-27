@@ -9,7 +9,7 @@
 # in Key Vault, and this machine enrolled as the first admin.
 name: orbit
 metadata:
-  template: orbit@0.7.0
+  template: orbit@0.7.1
 
 services:
   server:
