@@ -12,7 +12,6 @@
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch"
 	},
 	"devDependencies": {
-		"@sveltejs/adapter-auto": "^6.1.0",
 		"@sveltejs/adapter-static": "^3.0.10",
 		"@sveltejs/kit": "^2.43.2",
 		"@sveltejs/vite-plugin-svelte": "^6.2.0",
@@ -29,5 +28,9 @@
 	"dependencies": {
 		"@tailwindcss/vite": "^4.1.16",
 		"lucide-svelte": "^0.548.0"
+	},
+	"overrides": {
+		"cookie": "^0.7.2",
+		"postcss-selector-parser": "^6.1.6"
 	}
 }
